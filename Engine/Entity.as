@@ -5,7 +5,7 @@ class Entity
 	uint player_netid = -1;
 	u16 type = 0;
 	string name = "none";
-	//Transform transform = Transform();
+	Transform transform = Transform();
 	bool dead = false;
 	//bool net_update = false;
 	bool just_created = false;
@@ -19,7 +19,7 @@ class Entity
 
 	void Tick()
 	{
-		//transform.UpdateOld();
+		transform.UpdateOld();
 	}
 
 	void Render()
@@ -29,7 +29,7 @@ class Entity
 
 	void SetPosition(Vec3f pos)
 	{
-		//transform.SetPosition(pos);
+		transform.SetPosition(pos);
 		//net_update = true;
 	}
 
@@ -37,24 +37,24 @@ class Entity
 	{
 		stream.write_netid(player_netid);
 		stream.write_string(name);
-		//transform.SendCreate(stream);
+		transform.SendCreate(stream);
 	}
 
 	void CreateEntity(CBitStream@ stream)
 	{
 		player_netid = stream.read_netid();
 		name = stream.read_string();
-		//transform.CreateFromData(stream);
+		transform.CreateFromData(stream);
 	}
 
 	void SendUpdate(CBitStream@ stream) // every tick
 	{
-		//transform.SendDelta(stream);
+		transform.SendDelta(stream);
 	}
 
 	void ReadUpdate(CBitStream@ stream)
 	{
-		//transform.ReadDelta(stream);
+		transform.ReadDelta(stream);
 	}
 
 	void Destroy()

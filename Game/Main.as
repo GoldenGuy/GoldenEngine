@@ -23,6 +23,12 @@ class TestGame : Game
 	void Init()
 	{
 		// create our world
+		if(isServer())
+		{
+			Entity@ ent = TestEntity();
+			ent.name = "piss";
+			entities.Add(ent);
+		}
 	}
 
 	void Tick()
@@ -36,6 +42,25 @@ class TestGame : Game
 
 	void Render()
 	{
+		float[] model;
+		Matrix::MakeIdentity(model);
+
+		float[] view;
+		Matrix::MakeIdentity(view);
+		Matrix::SetTranslation(view, 0, -2, 7);
+
+		float[] proj;
+		Matrix::MakeIdentity(proj);
+		Matrix::MakePerspective(proj, Maths::Pi/180.0f * 90.0f, float(getScreenWidth()) / float(getScreenHeight()), 0.01f, 100.0f);
+
+		Render::SetTransform(model, view, proj);
+		Render::ClearZ();
+
+		entities.Render();
+		
+		
+		// hud
+		
 		ImGui::SetNextWindowPos(Vec2f(getScreenWidth() - 210,10), 1);
 		ImGui::SetNextWindowSize(Vec2f(200, getScreenHeight() - 20), 1);
 		if(ImGui::Begin("Entities", 2 | 4 | 32 | 64 | 256))
@@ -110,6 +135,38 @@ class TestEntity : Entity
 {
 	TestEntity()
 	{
+		
+	}
+
+	Vertex[] verts = {
+		Vertex(-5, 0, -3, 0, 0),
+		Vertex(0, 5, 0, 0, 1),
+		Vertex(5, 0, -3, 1, 1),
+
+		Vertex(5, 0, -3, 0, 0),
+		Vertex(0, 5, 0, 0, 1),
+		Vertex(0, 0, 3, 1, 1),
+
+		Vertex(0, 0, 3, 0, 0),
+		Vertex(0, 5, 0, 0, 1),
+		Vertex(-5, 0, -3, 1, 1)
+	};
+
+	void Init()
+	{
+		SetPosition(Vec3f(0,0,0));
+	}
+
+	void Render()
+	{
+		Render::RawTriangles("default.png", verts);
+	}
+}
+
+/*class TestEntity : Entity
+{
+	TestEntity()
+	{
 		name = "frog"+getGameTime();
 		Random r(name.getHash());
 		CBitStream st;
@@ -129,4 +186,4 @@ class TestEntity : Entity
 	{
 		Print("Name: "+name);
 	}
-}
+}*/
