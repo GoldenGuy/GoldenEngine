@@ -342,6 +342,17 @@ class DemoGame : Game
 			float(getScreenWidth()) / float(getScreenHeight()),
 			0.01f, 200.0f);
 
+		// Skybox: direction-only view, no depth test/write. Clear depth before
+		// the world so the background can never occlude real geometry.
+		float[] sky_view = view;
+		sky_view[12] = 0.0f;
+		sky_view[13] = 0.0f;
+		sky_view[14] = 0.0f;
+		Render::SetTransform(model, sky_view, projection);
+		Render::SetAlphaBlend(false);
+		Render::SetZBuffer(false, false);
+		DrawSkybox();
+
 		Render::SetTransform(model, view, projection);
 		Render::SetAlphaBlend(false);
 		Render::SetZBuffer(true, true);

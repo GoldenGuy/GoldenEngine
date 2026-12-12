@@ -421,6 +421,23 @@ Current pipeline:
 - If compilation fails the program is invalid, `EnsureCubeMeshes` falls back to
   the fixed-function material path, and a red `[GE] shader '...' failed`
   message is printed.
+- `Shaders/skybox.vert` / `skybox.frag` draw `Game/SkyBox.png` and add a small
+  multi-tap bloom around bright sky pixels (the sun). This is a skybox-only
+  shader effect, not a full-screen HDR postprocess.
+
+Skybox details:
+
+- `Game/SkyBox.png` is a 4×3 cube cross; each face is 512×512, the middle row
+  is the horizon strip, `+Y` is centered above and `-Y` below.
+- `DrawSkybox()` (in `RenderUtil.as`) builds one cached `SMesh`; the model is
+  identity and the camera view matrix has its `[12]/[13]/[14]` translation
+  cleared. That makes the box direction-only/infinite rather than a box around
+  the level.
+- Draw it **before** world geometry with `Render::SetZBuffer(false, false)`;
+  then restore Z and `ClearZ()` before ground/entities.
+- KAG's texture V origin behaved bottom-left in this path; the top/bottom face
+  UVs are flipped relative to the middle strip. Keep that if you change the
+  cross layout, and test from several yaw/pitch angles for seams.
 
 Shader sources resolve relative to `Mods/GoldenEngine/Shaders/`; pass only the
 file name (`"unlit.vert"`), not a full OS path. Shader changes require a KAG
@@ -545,6 +562,7 @@ Working and user-verified:
 - textured, material-colored cached `SMesh` cubes
 - GLSL shader library (`Engine/Shader.as`, `Shaders/unlit.*`) applied to cube
   materials, with a per-draw `uTint` uniform callback
+- `Game/SkyBox.png` cube-cross skybox with a shader bloom around the sun
 - no vanilla map/HUD/gameplay
 
 Known limitations / likely next work:
@@ -558,6 +576,8 @@ Known limitations / likely next work:
 - Dedicated-server deployment and reconnection/resync edge cases are lightly
   tested.
 - No game modes, scoring, spawning, inventory, audio, or UI beyond a tiny HUD.
+- Bloom is a skybox shader ring blur only; there is no scene render target,
+  HDR pass, or general post-processing pipeline yet.
 
 When in doubt, make the smallest change that proves or fixes one behavior, run
 the relevant server/localhost/remote check, and leave the repo clean.

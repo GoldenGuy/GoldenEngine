@@ -18,7 +18,9 @@ SMesh g_cube_prop;
 SMesh g_cube_ground;
 SMesh g_cube_projectile;
 SMesh g_cube_debug;
+SMesh g_cube_sky;
 bool g_cube_meshes_ready = false;
+bool g_skybox_ready = false;
 
 void BuildCubeMesh(SMesh@ mesh, float uv_tile = 1.0f, SColor color = SColor(0xffffffff),
 	Render::Shader@ shader = null)
@@ -127,6 +129,111 @@ void BuildDebugCubeMesh(SMesh@ mesh)
 	mesh.SetDirty(SMesh::VERTEX_INDEX);
 	mesh.SetHardwareMapping(SMesh::STATIC);
 	mesh.BuildMesh();
+}
+
+// SkyBox.png is a 4x3 cube cross: 512x512 faces, middle row is the horizon
+// strip, +Y is above it and -Y below it. The mesh keeps that layout as UVs.
+void AddSkyFace(Vertex[]@ verts, uint16[]@ indices, Vec3f a, Vec3f b,
+	Vec3f c, Vec3f d, float u0, float v0, float u1, float v1)
+{
+	uint16 base = uint16(verts.size());
+	verts.insertLast(Vertex(a.x, a.y, a.z, u0, v0, SColor(0xffffffff)));
+	verts.insertLast(Vertex(b.x, b.y, b.z, u1, v0, SColor(0xffffffff)));
+	verts.insertLast(Vertex(c.x, c.y, c.z, u1, v1, SColor(0xffffffff)));
+	verts.insertLast(Vertex(d.x, d.y, d.z, u0, v1, SColor(0xffffffff)));
+
+	indices.insertLast(base);
+	indices.insertLast(base + 1);
+	indices.insertLast(base + 2);
+	indices.insertLast(base);
+	indices.insertLast(base + 2);
+	indices.insertLast(base + 3);
+}
+
+void BuildSkyboxMesh(SMesh@ mesh)
+{
+	const float w = 0.25f;
+	const float h = 1.0f / 3.0f;
+
+	Vertex[] verts;
+	uint16[] indices;
+
+	// +Z front: middle row, third face (contains the sun).
+	AddSkyFace(verts, indices,
+		Vec3f(-0.5f, -0.5f,  0.5f), Vec3f( 0.5f, -0.5f,  0.5f),
+		Vec3f( 0.5f,  0.5f,  0.5f), Vec3f(-0.5f,  0.5f,  0.5f),
+		w * 2.0f, h, w * 3.0f, h * 2.0f);
+	// -Z back: middle row, first face.
+	AddSkyFace(verts, indices,
+		Vec3f( 0.5f, -0.5f, -0.5f), Vec3f(-0.5f, -0.5f, -0.5f),
+		Vec3f(-0.5f,  0.5f, -0.5f), Vec3f( 0.5f,  0.5f, -0.5f),
+		0.0f, h, w, h * 2.0f);
+	// -X left: middle row, second face.
+	AddSkyFace(verts, indices,
+		Vec3f(-0.5f, -0.5f, -0.5f), Vec3f(-0.5f, -0.5f,  0.5f),
+		Vec3f(-0.5f,  0.5f,  0.5f), Vec3f(-0.5f,  0.5f, -0.5f),
+		w, h, w * 2.0f, h * 2.0f);
+	// +X right: middle row, fourth face.
+	AddSkyFace(verts, indices,
+		Vec3f( 0.5f, -0.5f,  0.5f), Vec3f( 0.5f, -0.5f, -0.5f),
+		Vec3f( 0.5f,  0.5f, -0.5f), Vec3f( 0.5f,  0.5f,  0.5f),
+		w * 3.0f, h, w * 4.0f, h * 2.0f);
+	// +Y top: top row, second face.
+	AddSkyFace(verts, indices,
+		Vec3f(-0.5f,  0.5f,  0.5f), Vec3f( 0.5f,  0.5f,  0.5f),
+		Vec3f( 0.5f,  0.5f, -0.5f), Vec3f(-0.5f,  0.5f, -0.5f),
+		w, h * 2.0f, w * 2.0f, h * 3.0f);
+	// -Y bottom: top row, second face (KAG's texture origin is bottom-left).
+	AddSkyFace(verts, indices,
+		Vec3f(-0.5f, -0.5f, -0.5f), Vec3f( 0.5f, -0.5f, -0.5f),
+		Vec3f( 0.5f, -0.5f,  0.5f), Vec3f(-0.5f, -0.5f,  0.5f),
+		w, 0.0f, w * 2.0f, h);
+
+	SMaterial material;
+	material.DisableAllFlags();
+	material.AddTexture("Game/SkyBox.png", 0);
+	material.SetFlag(SMaterial::COLOR_MASK, true);
+	material.SetFlag(SMaterial::LIGHTING, false);
+	material.SetFlag(SMaterial::TEXTURE_WRAP, false);
+	material.SetFlag(SMaterial::USE_MIP_MAPS, true);
+	material.SetFlag(SMaterial::ZBUFFER, false);
+	material.SetFlag(SMaterial::ZWRITE_ENABLE, false);
+	material.SetFlag(SMaterial::BACK_FACE_CULLING, false);
+	material.SetMaterialType(SMaterial::SOLID);
+	if (g_shaders !is null)
+	{
+		ShaderProgram@ program = g_shaders.Get("skybox");
+		if (program !is null && program.IsValid())
+			material.SetShader(program.GetHandle());
+	}
+
+	mesh.Clear();
+	mesh.SetMaterial(material);
+	mesh.SetVertex(verts);
+	mesh.SetIndices(indices);
+	mesh.SetDirty(SMesh::VERTEX_INDEX);
+	mesh.SetHardwareMapping(SMesh::STATIC);
+	mesh.BuildMesh();
+}
+
+void EnsureSkyboxMesh()
+{
+	if (g_skybox_ready) return;
+	g_skybox_ready = true;
+	BuildSkyboxMesh(g_cube_sky);
+}
+
+// Draw with the view matrix's translation removed, so the cube acts as an
+// infinitely distant background rather than a box around the level.
+void DrawSkybox()
+{
+	EnsureSkyboxMesh();
+	if (g_cube_sky is null) return;
+
+	float[] model;
+	Matrix::MakeIdentity(model);
+	Render::SetModelTransform(model);
+	g_cube_sky.RenderMeshWithMaterial();
 }
 
 void EnsureCubeMeshes()
