@@ -351,15 +351,8 @@ class DemoGame : Game
 			float(getScreenWidth()) / float(getScreenHeight()),
 			0.01f, 200.0f);
 
-		// Skybox: direction-only view, no depth test/write. Clear depth before
-		// the world so the background can never occlude real geometry.
-		float[] sky_view = view;
-		sky_view[12] = 0.0f;
-		sky_view[13] = 0.0f;
-		sky_view[14] = 0.0f;
-		Render::SetTransform(model, sky_view, projection);
-		Render::SetAlphaBlend(false);
-		Render::SetZBuffer(false, false);
+		// Background entities set up their own view/depth state. Restore the
+		// world transform and clear depth before drawing the actual scene.
 		entities.RenderBackground(render_tick);
 
 		Render::SetTransform(model, view, projection);

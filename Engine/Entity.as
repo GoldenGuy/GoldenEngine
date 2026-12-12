@@ -217,7 +217,7 @@ class Entity
 	void TickServer() {}
 	void Render(float render_tick) {}
 
-	// Background entities (skybox, distant parallax) render before the depth
+	// Background entities (distant parallax/backdrops) render before the depth
 	// buffer is cleared for world geometry.
 	bool IsBackground() { return false; }
 };

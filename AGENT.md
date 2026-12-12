@@ -433,13 +433,14 @@ Skybox details:
 
 - `Game/SkyBox.png` is a 4×3 cube cross; each face is 512×512, the middle row
   is the horizon strip, `+Y` is centered above and `-Y` below.
-- `DrawSkybox(float yaw_deg)` (in `RenderUtil.as`) builds one cached `SMesh`;
-  the model is identity (plus optional yaw) and the camera view matrix has its
-  `[12]/[13]/[14]` translation cleared. That makes the box direction-only /
+- All skybox rendering lives in `Game/Entities/SkyboxEntity.as`. It builds one
+  cached `SMesh`, compiles/owns the `skybox` shader, and sets its own transform:
+  model identity plus yaw, camera view matrix with `[12]/[13]/[14]` translation
+  cleared, and the world projection. That makes the box direction-only /
   infinite rather than a box around the level.
 - The skybox is the game entity `Game/Entities/SkyboxEntity.as` (type id 4). It
   replicates `bloom_radius`, `bloom_threshold`, `bloom_strength` as `NetF32`
-  fields and calls `DrawSkybox(GetRenderRotation().y)` in the background pass.
+  fields; `TickServer` animates bloom strength and `Render` reads the fields.
 - Script access:
   ```angelscript
   SkyboxEntity@ sky = cast<SkyboxEntity>(entities.GetFirstOfType(4));
@@ -451,11 +452,12 @@ Skybox details:
   ```
   On the server, field changes replicate in the next snapshot. On a client they
   are read-only by convention (the server owns the values).
-- Draw it **before** world geometry with `Render::SetZBuffer(false, false)`;
-  then restore Z and `ClearZ()` before ground/entities.
-- KAG's texture V origin behaved bottom-left in this path; the top/bottom face
-  UVs are flipped relative to the middle strip. Keep that if you change the
-  cross layout, and test from several yaw/pitch angles for seams.
+- `SkyboxEntity::Render` sets `Render::SetZBuffer(false, false)` itself. The
+  engine's `RenderBackground` pass calls it before world geometry; then
+  `DemoGame::Render` restores the world transform, Z state and `ClearZ()`.
+- Top and bottom faces use their natural rows: `+Y` is the top row, `-Y` is the
+  bottom row. Keep that mapping when editing the cross layout and test from
+  several yaw/pitch angles for seams.
 
 Shader sources resolve relative to `Mods/GoldenEngine/Shaders/`; pass only the
 file name (`"unlit.vert"`), not a full OS path. Shader changes require a KAG
