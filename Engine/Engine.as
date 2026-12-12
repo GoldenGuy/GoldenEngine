@@ -47,7 +47,7 @@ void onReload(CRules@ this)
 	{
 		if (g_shaders is null)
 			@g_shaders = ShaderLibrary();
-		g_shaders.Compile("unlit", "unlit.vert", "unlit.frag",
+		g_shaders.Compile("unlit", "../Game/Shaders/unlit.vert", "../Game/Shaders/unlit.frag",
 			SMaterial::SOLID, @ShaderTintCallback);
 	}
 

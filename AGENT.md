@@ -18,11 +18,13 @@ GoldenEngine/
                      Treat as the "operating system" layer; change only when
                      KAG bootstrap behavior really needs changing.
   Engine/            Reusable framework: maths, entities, networking, physics,
-                     rendering, shaders, camera, debug helpers.
-  Shaders/           GLSL sources compiled by Render::CompileShader.
+                     rendering, shaders, camera, debug helpers. Nothing in here
+                     may know about a concrete game's models or world.
   Game/              The concrete game. Main.as is the entry point.
     Main.as          DemoGame, input, HUD, demo scene.
-    Entities/        PlayerEntity, PropEntity, SpinnerEntity, ProjectileEntity.
+    Shaders/         Game GLSL sources compiled by Render::CompileShader.
+    Entities/        PlayerEntity, PropEntity, SpinnerEntity, ProjectileEntity,
+                     SkyboxEntity, GroundEntity.
   Python/            OUTSIDE this repo, at <KAG>/Python. Launchers.
   screen.png         Debug screenshot; ignored by git.
 ```
@@ -339,16 +341,27 @@ finished physics engine.
 `Engine/RenderUtil.as` owns cached `SMesh` unit cubes and the draw helper.
 
 ```angelscript
-DrawCube(uint style, Vec3f center, Vec3f size,
-         float yaw = 0.0f, SColor color = SColor(0xffffffff));
+// Generic engine primitives. Models and their meshes belong to game entities.
+void DrawMesh(SMesh@ mesh, Vec3f center, Vec3f size,
+              float yaw = 0.0f, SColor color = SColor(0xffffffff));
+void DrawCube(Vec3f center, Vec3f size,
+              float yaw = 0.0f, SColor color = SColor(0xffffffff));
+void DrawDebugCube(Vec3f center, Vec3f size);
 ```
 
-Styles:
+`DrawCube` is the shared `default.png`, uv-tile-1 unit cube for simple game
+entities. `DrawMesh` is the general path for a game-owned cached `SMesh`.
+`DrawDebugCube` is the engine wireframe helper used by `Debug::DrawAABB`.
 
-- `CUBE_PROP` — `default.png`, uv tile 1
-- `CUBE_GROUND` — `default.png`, uv tile 100
-- `CUBE_PROJECTILE` — `default.png`, uv tile 1
-- `CUBE_DEBUG` — `pixel.png` (debug wireframe helpers)
+The demo world models are game-side:
+
+- `Game/Entities/GroundEntity.as` owns its 400×400×1 ground mesh
+  (`uv_tile = 100`, `default.png`).
+- `Game/Entities/PlayerEntity.as`
+- `Game/Entities/PropEntity.as`
+- `Game/Entities/SpinnerEntity.as`
+- `Game/Entities/ProjectileEntity.as`
+- `Game/Entities/SkyboxEntity.as`
 
 Current material recipe (verified working):
 
@@ -371,7 +384,9 @@ Consequences:
   is the working path.
 - Mipmaps are on. Bilinear filtering is intentionally **off**; the user prefers
   the pixelated look. Do not turn it back on without being asked.
-- The ground is a 400×400 cube at y = -0.5 with `uv_tile = 100`.
+- The ground is now `Game/Entities/GroundEntity.as` (type id 5), a networked
+  visual entity with a 400×1×400 cached mesh at y = -0.5 and `uv_tile = 100`.
+  Physics still uses the static `PhysicsWorld` box at y = 0.
 
 Matrix rule (important KAG API behavior):
 
@@ -413,7 +428,7 @@ on dedicated servers. `Game::GetShaders()` exposes it to game code.
 
 Current pipeline:
 
-- `Shaders/unlit.vert` / `unlit.frag` are the default cube program.
+- `Game/Shaders/unlit.vert` / `unlit.frag` are the default cube program.
 - Vertex shaders use the fixed-function compatibility layout:
   `gl_ModelViewProjectionMatrix`, `gl_Vertex`, `gl_MultiTexCoord0`,
   `gl_TexCoord[0]`, `gl_Color`. Do **not** add `#version`.
@@ -425,7 +440,7 @@ Current pipeline:
 - If compilation fails the program is invalid, `EnsureCubeMeshes` falls back to
   the fixed-function material path, and a red `[GE] shader '...' failed`
   message is printed.
-- `Shaders/skybox.vert` / `skybox.frag` draw `Game/SkyBox.png` and add a small
+- `Game/Shaders/skybox.vert` / `skybox.frag` draw `Game/SkyBox.png` and add a small
   multi-tap bloom around bright sky pixels (the sun). This is a skybox-only
   shader effect, not a full-screen HDR postprocess.
 
@@ -464,9 +479,11 @@ Skybox details:
   bottom face applies a 3× brightness boost. This keeps the zenith/nadir from
   popping against the sides.
 
-Shader sources resolve relative to `Mods/GoldenEngine/Shaders/`; pass only the
-file name (`"unlit.vert"`), not a full OS path. Shader changes require a KAG
-restart (the library caches compiled programs for the session).
+Shader sources resolve through the KAG shader search path, which starts at
+`Mods/GoldenEngine/Shaders/`. The game's sources live in `Game/Shaders/`, so
+compile with `"../Game/Shaders/<file>.vert"` and the matching `.frag` (verified
+working). Do not use an absolute OS path. Shader changes require a KAG restart
+(the library caches compiled programs for the session).
 
 ### 3.7 Camera and controls
 
@@ -558,8 +575,10 @@ These have all caused real bugs in this repo.
   cycles; the Manual is local and authoritative.
 - **Keep `Internal/` untouched** unless the change is specifically about KAG
   bootstrap/startup. It is the fragile compatibility layer.
-- **Prefer engine changes over game changes.** This repo is a framework. Do not
-  add gameplay, content, or demo features unless the user asks.
+- **Keep the engine/game boundary clean.** This repo is a framework. Reusable
+  systems belong in `Engine/`; concrete models, world objects, shaders, textures
+  and demo content belong in `Game/`. Do not add gameplay, content, or demo
+  features unless the user asks.
 - **Keep public APIs stable.** If an entity/network schema changes, both sides
   must change together; bump the protocol version for wire changes.
 - **Use `Print(..., PrintColor::...)` with `[GE]` prefix** for operational
@@ -585,11 +604,13 @@ Working and user-verified:
 - projectile replication
 - simple AABB physics, jumping, standing on props
 - textured, material-colored cached `SMesh` cubes
-- GLSL shader library (`Engine/Shader.as`, `Shaders/unlit.*`) applied to cube
-  materials, with a per-draw `uTint` uniform callback
-- `Game/SkyBox.png` cube-cross skybox with a shader bloom around the sun
+- GLSL shader library (`Engine/Shader.as`, `Game/Shaders/unlit.*`) applied to
+  cube materials, with a per-draw `uTint` uniform callback
+- `Game/SkyBox.png` cube-cross skybox with a shader bloom around the sun; all
+  skybox code is in `Game/Entities/SkyboxEntity.as`
 - skybox is a real networked entity (`SkyboxEntity`, type 4) with replicated
   bloom radius/threshold/strength and script-facing setters/getters
+- ground is a networked game entity (`GroundEntity`, type 5)
 - no vanilla map/HUD/gameplay
 
 Known limitations / likely next work:

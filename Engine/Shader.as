@@ -2,7 +2,7 @@
 // GPU shader programs.
 //
 // KAG exposes GLSL shaders through Render::Shader. A program is compiled from
-// two files under Mods/GoldenEngine/Shaders/ and is then attached to an
+// two files under Mods/GoldenEngine/Game/Shaders/ and is then attached to an
 // SMaterial. Uniforms are supplied by a callback every time the material is
 // rendered; the callback signature is:
 //     void Callback(Render::Uniforms&in fragment,

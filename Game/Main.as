@@ -6,6 +6,7 @@
 #include "Entities/PropEntity.as"
 #include "Entities/SpinnerEntity.as"
 #include "Entities/ProjectileEntity.as"
+#include "Entities/GroundEntity.as"
 #include "Entities/SkyboxEntity.as"
 
 Game@ StartGame()
@@ -45,6 +46,9 @@ class DemoGame : Game
 		ProjectileEntity projectile;
 		registry.Register(3, "projectile", projectile.SchemaHash());
 
+		GroundEntity ground;
+		registry.Register(5, "ground", ground.SchemaHash());
+
 		SkyboxEntity skybox;
 		registry.Register(4, "skybox", skybox.SchemaHash());
 	}
@@ -76,6 +80,12 @@ class DemoGame : Game
 		spinner.SetPosition(spinner_pos);
 		spinner.SetName("spinner");
 		entities.Add(spinner);
+
+		GroundEntity@ ground = GroundEntity();
+		ground.type = 5;
+		ground.SetPosition(Vec3f(0.0f, -0.5f, 0.0f));
+		ground.SetName("ground");
+		entities.Add(ground);
 
 		EnsurePlayerEntities();
 	}
@@ -117,6 +127,7 @@ class DemoGame : Game
 		if (type == 2) return @SpinnerEntity();
 		if (type == 3) return @ProjectileEntity();
 		if (type == 4) return @SkyboxEntity();
+		if (type == 5) return @GroundEntity();
 		return null;
 	}
 
@@ -359,8 +370,6 @@ class DemoGame : Game
 		Render::SetAlphaBlend(false);
 		Render::SetZBuffer(true, true);
 		Render::ClearZ();
-		DrawCube(CUBE_GROUND, Vec3f(0.0f, -0.5f, 0.0f),
-			Vec3f(400.0f, 1.0f, 400.0f), 0.0f, SColor(0xff305030));
 		entities.Render(render_tick);
 
 		// Do not leak the 3D camera transform into KAG's 2D HUD layers.

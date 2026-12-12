@@ -36,5 +36,5 @@ void DrawAABB(AABB box, SColor color)
 	// shared debug material currently renders white.
 	Vec3f center = (box.min + box.max) * 0.5f;
 	Vec3f size = box.max - box.min;
-	DrawCube(CUBE_DEBUG, center, size);
+	DrawDebugCube(center, size);
 }

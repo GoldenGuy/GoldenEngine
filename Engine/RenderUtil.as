@@ -6,17 +6,7 @@
 // unit cube and its material are built once and reused through SMesh, which
 // keeps the vertex/index buffers resident on the GPU.
 
-enum CubeStyle
-{
-	CUBE_PROP = 0,
-	CUBE_GROUND,
-	CUBE_PROJECTILE,
-	CUBE_DEBUG
-}
-
-SMesh g_cube_prop;
-SMesh g_cube_ground;
-SMesh g_cube_projectile;
+SMesh g_cube_mesh;
 SMesh g_cube_debug;
 bool g_cube_meshes_ready = false;
 
@@ -82,6 +72,11 @@ void BuildCubeMesh(SMesh@ mesh, float uv_tile = 1.0f, SColor color = SColor(0xff
 	material.SetFlag(SMaterial::BACK_FACE_CULLING, false);
 	material.SetFlag(SMaterial::FOG_ENABLE, false);
 	material.SetMaterialType(SMaterial::SOLID);
+	if (shader is null && g_shaders !is null)
+	{
+		ShaderProgram@ unlit = g_shaders.Get("unlit");
+		if (unlit !is null) @shader = unlit.GetHandle();
+	}
 	if (shader !is null)
 		material.SetShader(shader);
 
@@ -142,25 +137,20 @@ void EnsureCubeMeshes()
 			@shader = program.GetHandle();
 	}
 
-	BuildCubeMesh(g_cube_prop, 1.0f, SColor(0xffffd24a), shader);
-	BuildCubeMesh(g_cube_ground, 100.0f, SColor(0xff305030), shader);
-	BuildCubeMesh(g_cube_projectile, 1.0f, SColor(0xffff8020), shader);
+	BuildCubeMesh(g_cube_mesh, 1.0f, SColor(0xffffffff), shader);
 	BuildDebugCubeMesh(g_cube_debug);
 }
 
-SMesh@ GetCubeMesh(CubeStyle style)
+SMesh@ GetCubeMesh()
 {
 	EnsureCubeMeshes();
-	if (style == CUBE_GROUND) return @g_cube_ground;
-	if (style == CUBE_PROJECTILE) return @g_cube_projectile;
-	if (style == CUBE_DEBUG) return @g_cube_debug;
-	return @g_cube_prop;
+	return @g_cube_mesh;
 }
 
-void DrawCube(CubeStyle style, Vec3f center, Vec3f size, float yaw_deg = 0.0f,
+// Generic mesh draw: engine code never needs to know what a mesh represents.
+void DrawMesh(SMesh@ mesh, Vec3f center, Vec3f size, float yaw_deg = 0.0f,
 	SColor color = SColor(0xffffffff))
 {
-	SMesh@ mesh = GetCubeMesh(style);
 	if (mesh is null) return;
 
 	// The texture is modulated by the material's emissive color, so callers
@@ -187,4 +177,16 @@ void DrawCube(CubeStyle style, Vec3f center, Vec3f size, float yaw_deg = 0.0f,
 	Matrix::SetTranslation(model, center.x, center.y, center.z);
 	Render::SetModelTransform(model);
 	mesh.RenderMeshWithMaterial();
+}
+
+void DrawCube(Vec3f center, Vec3f size, float yaw_deg = 0.0f,
+	SColor color = SColor(0xffffffff))
+{
+	DrawMesh(GetCubeMesh(), center, size, yaw_deg, color);
+}
+
+void DrawDebugCube(Vec3f center, Vec3f size)
+{
+	if (g_cube_debug is null) return;
+	DrawMesh(g_cube_debug, center, size);
 }

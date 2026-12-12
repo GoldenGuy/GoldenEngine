@@ -55,34 +55,32 @@ void BuildSkyboxMesh(SMesh@ mesh)
 	AddSkyFace(verts, indices,
 		Vec3f(-0.5f, -0.5f,  0.5f), Vec3f( 0.5f, -0.5f,  0.5f),
 		Vec3f( 0.5f,  0.5f,  0.5f), Vec3f(-0.5f,  0.5f,  0.5f),
-		w * 2.0f, h, w * 3.0f, h * 2.0f);
+		w * 2.0f, h * 2.0f, w * 3.0f, h);
 	// -Z back: middle row, first face.
 	AddSkyFace(verts, indices,
 		Vec3f( 0.5f, -0.5f, -0.5f), Vec3f(-0.5f, -0.5f, -0.5f),
 		Vec3f(-0.5f,  0.5f, -0.5f), Vec3f( 0.5f,  0.5f, -0.5f),
-		0.0f, h, w, h * 2.0f);
+		0.0f, h * 2.0f, w, h);
 	// -X left: middle row, second face.
 	AddSkyFace(verts, indices,
 		Vec3f(-0.5f, -0.5f, -0.5f), Vec3f(-0.5f, -0.5f,  0.5f),
 		Vec3f(-0.5f,  0.5f,  0.5f), Vec3f(-0.5f,  0.5f, -0.5f),
-		w, h, w * 2.0f, h * 2.0f);
+		w, h * 2.0f, w * 2.0f, h);
 	// +X right: middle row, fourth face.
 	AddSkyFace(verts, indices,
 		Vec3f( 0.5f, -0.5f,  0.5f), Vec3f( 0.5f, -0.5f, -0.5f),
 		Vec3f( 0.5f,  0.5f, -0.5f), Vec3f( 0.5f,  0.5f,  0.5f),
-		w * 3.0f, h, w * 4.0f, h * 2.0f);
-	// +Y top: top row, second face. The source face is much brighter than the
-	// upper side faces, so tint it down to keep the zenith from popping.
+		w * 3.0f, h * 2.0f, w * 4.0f, h);
+	// +Y top: top row, second face.
 	AddSkyFace(verts, indices,
-		Vec3f(-0.5f,  0.5f,  0.5f), Vec3f( 0.5f,  0.5f,  0.5f),
-		Vec3f( 0.5f,  0.5f, -0.5f), Vec3f(-0.5f,  0.5f, -0.5f),
-		w, 0.0f, w * 2.0f, h, SColor(0xff6f7f8f));
-	// -Y bottom: bottom row, second face. Alpha 0 tells the shader to boost
-	// this face because the source row is much darker than the sides.
+		Vec3f(-0.5f,  0.5f,  0.5f), Vec3f(-0.5f,  0.5f, -0.5f),
+		Vec3f( 0.5f,  0.5f, -0.5f), Vec3f( 0.5f,  0.5f,  0.5f),
+		w * 2.0f, h, w, 0.0f);
+	// -Y bottom: bottom row, second face.
 	AddSkyFace(verts, indices,
-		Vec3f(-0.5f, -0.5f, -0.5f), Vec3f( 0.5f, -0.5f, -0.5f),
-		Vec3f( 0.5f, -0.5f,  0.5f), Vec3f(-0.5f, -0.5f,  0.5f),
-		w, h * 2.0f, w * 2.0f, h * 3.0f, SColor(0, 255, 255, 255));
+		Vec3f(-0.5f, -0.5f, -0.5f), Vec3f(-0.5f, -0.5f,  0.5f),
+		Vec3f( 0.5f, -0.5f,  0.5f), Vec3f( 0.5f, -0.5f, -0.5f),
+		w, h * 2.0f, w * 2.0f, h * 3.0f);
 
 	SMaterial material;
 	material.DisableAllFlags();
@@ -118,7 +116,7 @@ void EnsureSkyboxMesh()
 
 	// The skybox owns its shader; the engine only keeps the generic library.
 	if (g_shaders !is null && g_shaders.Get("skybox") is null)
-		g_shaders.Compile("skybox", "skybox.vert", "skybox.frag",
+		g_shaders.Compile("skybox", "../Game/Shaders/skybox.vert", "../Game/Shaders/skybox.frag",
 			SMaterial::SOLID, @SkyboxUniformCallback);
 	BuildSkyboxMesh(g_skybox_mesh);
 }
