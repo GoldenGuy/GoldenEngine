@@ -249,8 +249,12 @@ and client must agree. Entities such as the demo props and spinner are static
 world objects created on the server; clients receive them in the baseline.
 
 IDs are `u16`; `GE_NULL_ID == 0xFFFF`. `EntityManager` exposes `Create`, `Add`,
-`Remove`, `Get`, `Exists`, `Reset`, `BeginServerTick`, `Tick`, `Render`,
-`ReadBaseline`, `ReadSnapshot`, `SendSnapshot`.
+`Remove`, `Get`, `Exists`, `GetFirstOfType`, `Reset`, `BeginServerTick`, `Tick`,
+`RenderBackground`, `Render`, `ReadBaseline`, `ReadSnapshot`, `SendSnapshot`.
+
+Entities with `IsBackground() == true` render before the world depth pass. The
+skybox uses this so it can live in the normal entity list without covering the
+ground.
 
 Rules:
 
@@ -275,7 +279,7 @@ and client, the local player is simulated directly. `Network::Attach` uses
 
 Protocol constants and command ids are in `Engine/NetProtocol.as`:
 
-- `GE_PROTOCOL_VERSION = 3`
+- `GE_PROTOCOL_VERSION = 4`
 - `GE_SNAPSHOT_HZ = 30`
 - commands registered through `CRules::addCommandID` with `ge_*` names
 - `GE_MAX_PACKET_BITS`, baseline/snapshot chunk sizes
@@ -429,10 +433,24 @@ Skybox details:
 
 - `Game/SkyBox.png` is a 4×3 cube cross; each face is 512×512, the middle row
   is the horizon strip, `+Y` is centered above and `-Y` below.
-- `DrawSkybox()` (in `RenderUtil.as`) builds one cached `SMesh`; the model is
-  identity and the camera view matrix has its `[12]/[13]/[14]` translation
-  cleared. That makes the box direction-only/infinite rather than a box around
-  the level.
+- `DrawSkybox(float yaw_deg)` (in `RenderUtil.as`) builds one cached `SMesh`;
+  the model is identity (plus optional yaw) and the camera view matrix has its
+  `[12]/[13]/[14]` translation cleared. That makes the box direction-only /
+  infinite rather than a box around the level.
+- The skybox is the game entity `Game/Entities/SkyboxEntity.as` (type id 4). It
+  replicates `bloom_radius`, `bloom_threshold`, `bloom_strength` as `NetF32`
+  fields and calls `DrawSkybox(GetRenderRotation().y)` in the background pass.
+- Script access:
+  ```angelscript
+  SkyboxEntity@ sky = cast<SkyboxEntity>(entities.GetFirstOfType(4));
+  if (sky !is null) {
+      sky.SetBloom(0.008f, 0.55f, 1.2f);
+      sky.SetBloomStrength(2.0f);
+      float r = sky.GetBloomRadius();
+  }
+  ```
+  On the server, field changes replicate in the next snapshot. On a client they
+  are read-only by convention (the server owns the values).
 - Draw it **before** world geometry with `Render::SetZBuffer(false, false)`;
   then restore Z and `ClearZ()` before ground/entities.
 - KAG's texture V origin behaved bottom-left in this path; the top/bottom face
@@ -563,6 +581,8 @@ Working and user-verified:
 - GLSL shader library (`Engine/Shader.as`, `Shaders/unlit.*`) applied to cube
   materials, with a per-draw `uTint` uniform callback
 - `Game/SkyBox.png` cube-cross skybox with a shader bloom around the sun
+- skybox is a real networked entity (`SkyboxEntity`, type 4) with replicated
+  bloom radius/threshold/strength and script-facing setters/getters
 - no vanilla map/HUD/gameplay
 
 Known limitations / likely next work:

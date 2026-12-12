@@ -225,13 +225,15 @@ void EnsureSkyboxMesh()
 
 // Draw with the view matrix's translation removed, so the cube acts as an
 // infinitely distant background rather than a box around the level.
-void DrawSkybox()
+void DrawSkybox(float yaw_deg = 0.0f)
 {
 	EnsureSkyboxMesh();
 	if (g_cube_sky is null) return;
 
 	float[] model;
 	Matrix::MakeIdentity(model);
+	if (yaw_deg != 0.0f)
+		Matrix::SetRotationDegrees(model, 0.0f, yaw_deg, 0.0f);
 	Render::SetModelTransform(model);
 	g_cube_sky.RenderMeshWithMaterial();
 }

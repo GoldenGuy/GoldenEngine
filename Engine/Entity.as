@@ -216,6 +216,10 @@ class Entity
 	// Server-side simulation. Client replicas do not call this.
 	void TickServer() {}
 	void Render(float render_tick) {}
+
+	// Background entities (skybox, distant parallax) render before the depth
+	// buffer is cleared for world geometry.
+	bool IsBackground() { return false; }
 };
 
 interface EntityFactory
@@ -396,6 +400,13 @@ class EntityManager
 
 	Entity@[]@ GetAll() { return entities; }
 
+	Entity@ GetFirstOfType(u16 type)
+	{
+		for (uint i = 0; i < entities.size(); i++)
+			if (entities[i].type == type) return entities[i];
+		return null;
+	}
+
 	u32 GetTick() { return tick_counter; }
 
 	void BeginServerTick()
@@ -425,10 +436,16 @@ class EntityManager
 		}
 	}
 
+	void RenderBackground(float render_tick)
+	{
+		for (uint i = 0; i < entities.size(); i++)
+			if (entities[i].IsBackground()) entities[i].Render(render_tick);
+	}
+
 	void Render(float render_tick)
 	{
 		for (uint i = 0; i < entities.size(); i++)
-			entities[i].Render(render_tick);
+			if (!entities[i].IsBackground()) entities[i].Render(render_tick);
 	}
 
 	// ---------------------------------------------------------------- server

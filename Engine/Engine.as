@@ -50,7 +50,7 @@ void onReload(CRules@ this)
 		g_shaders.Compile("unlit", "unlit.vert", "unlit.frag",
 			SMaterial::SOLID, @ShaderTintCallback);
 		g_shaders.Compile("skybox", "skybox.vert", "skybox.frag",
-			SMaterial::SOLID);
+			SMaterial::SOLID, @SkyboxUniformCallback);
 	}
 
 	Print("[GE] " + RoleName() + " ready, schema=" + game.registry.GlobalSchemaHash(), PrintColor::GRN);

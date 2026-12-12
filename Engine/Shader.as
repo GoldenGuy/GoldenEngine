@@ -89,3 +89,24 @@ void SetShaderTint(SColor color)
 	g_shader_tint[2] = color.getBlue() / 255.0f;
 	g_shader_tint[3] = color.getAlpha() / 255.0f;
 }
+
+// Skybox bloom parameters. The skybox entity writes these from its replicated
+// fields every time it is rendered; script can also call SetSkyboxBloom().
+float g_skybox_bloom_radius = 0.006f;
+float g_skybox_bloom_threshold = 0.55f;
+float g_skybox_bloom_strength = 0.8f;
+
+void SetSkyboxBloom(float radius, float threshold, float strength)
+{
+	g_skybox_bloom_radius = radius;
+	g_skybox_bloom_threshold = threshold;
+	g_skybox_bloom_strength = strength;
+}
+
+void SkyboxUniformCallback(Render::Uniforms&in fragment,
+	Render::Uniforms&in vertex, any@ userData)
+{
+	fragment.SetFloat("uBloomRadius", g_skybox_bloom_radius);
+	fragment.SetFloat("uBloomThreshold", g_skybox_bloom_threshold);
+	fragment.SetFloat("uBloomStrength", g_skybox_bloom_strength);
+}

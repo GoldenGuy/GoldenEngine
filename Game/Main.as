@@ -6,6 +6,7 @@
 #include "Entities/PropEntity.as"
 #include "Entities/SpinnerEntity.as"
 #include "Entities/ProjectileEntity.as"
+#include "Entities/SkyboxEntity.as"
 
 Game@ StartGame()
 {
@@ -43,6 +44,9 @@ class DemoGame : Game
 
 		ProjectileEntity projectile;
 		registry.Register(3, "projectile", projectile.SchemaHash());
+
+		SkyboxEntity skybox;
+		registry.Register(4, "skybox", skybox.SchemaHash());
 	}
 
 	void OnInit()
@@ -51,6 +55,10 @@ class DemoGame : Game
 
 		if (!isServer()) return;
 
+		SkyboxEntity@ skybox = SkyboxEntity();
+		skybox.type = 4;
+		skybox.SetName("skybox");
+		entities.Add(skybox);
 
 		for (int i = 0; i < 5; i++)
 		{
@@ -108,6 +116,7 @@ class DemoGame : Game
 		if (type == 1) return @PropEntity();
 		if (type == 2) return @SpinnerEntity();
 		if (type == 3) return @ProjectileEntity();
+		if (type == 4) return @SkyboxEntity();
 		return null;
 	}
 
@@ -351,7 +360,7 @@ class DemoGame : Game
 		Render::SetTransform(model, sky_view, projection);
 		Render::SetAlphaBlend(false);
 		Render::SetZBuffer(false, false);
-		DrawSkybox();
+		entities.RenderBackground(render_tick);
 
 		Render::SetTransform(model, view, projection);
 		Render::SetAlphaBlend(false);
