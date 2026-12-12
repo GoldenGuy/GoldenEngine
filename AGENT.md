@@ -458,6 +458,11 @@ Skybox details:
 - Top and bottom faces use their natural rows: `+Y` is the top row, `-Y` is the
   bottom row. Keep that mapping when editing the cross layout and test from
   several yaw/pitch angles for seams.
+- The top row is authored much brighter than the upper side faces, and the
+  bottom row much darker. `SkyboxEntity` therefore passes a per-face tint
+  through vertex color; `skybox.vert/frag` multiply by it, and alpha `0` on the
+  bottom face applies a 3× brightness boost. This keeps the zenith/nadir from
+  popping against the sides.
 
 Shader sources resolve relative to `Mods/GoldenEngine/Shaders/`; pass only the
 file name (`"unlit.vert"`), not a full OS path. Shader changes require a KAG

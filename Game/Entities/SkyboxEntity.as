@@ -26,13 +26,14 @@ void SetSkyboxBloom(float radius, float threshold, float strength)
 }
 
 void AddSkyFace(Vertex[]@ verts, uint16[]@ indices, Vec3f a, Vec3f b,
-	Vec3f c, Vec3f d, float u0, float v0, float u1, float v1)
+	Vec3f c, Vec3f d, float u0, float v0, float u1, float v1,
+	SColor color = SColor(0xffffffff))
 {
 	uint16 base = uint16(verts.size());
-	verts.insertLast(Vertex(a.x, a.y, a.z, u0, v0, SColor(0xffffffff)));
-	verts.insertLast(Vertex(b.x, b.y, b.z, u1, v0, SColor(0xffffffff)));
-	verts.insertLast(Vertex(c.x, c.y, c.z, u1, v1, SColor(0xffffffff)));
-	verts.insertLast(Vertex(d.x, d.y, d.z, u0, v1, SColor(0xffffffff)));
+	verts.insertLast(Vertex(a.x, a.y, a.z, u0, v0, color));
+	verts.insertLast(Vertex(b.x, b.y, b.z, u1, v0, color));
+	verts.insertLast(Vertex(c.x, c.y, c.z, u1, v1, color));
+	verts.insertLast(Vertex(d.x, d.y, d.z, u0, v1, color));
 
 	indices.insertLast(base);
 	indices.insertLast(base + 1);
@@ -70,16 +71,18 @@ void BuildSkyboxMesh(SMesh@ mesh)
 		Vec3f( 0.5f, -0.5f,  0.5f), Vec3f( 0.5f, -0.5f, -0.5f),
 		Vec3f( 0.5f,  0.5f, -0.5f), Vec3f( 0.5f,  0.5f,  0.5f),
 		w * 3.0f, h, w * 4.0f, h * 2.0f);
-	// +Y top: top row, second face.
+	// +Y top: top row, second face. The source face is much brighter than the
+	// upper side faces, so tint it down to keep the zenith from popping.
 	AddSkyFace(verts, indices,
 		Vec3f(-0.5f,  0.5f,  0.5f), Vec3f( 0.5f,  0.5f,  0.5f),
 		Vec3f( 0.5f,  0.5f, -0.5f), Vec3f(-0.5f,  0.5f, -0.5f),
-		w, 0.0f, w * 2.0f, h);
-	// -Y bottom: bottom row, second face.
+		w, 0.0f, w * 2.0f, h, SColor(0xff6f7f8f));
+	// -Y bottom: bottom row, second face. Alpha 0 tells the shader to boost
+	// this face because the source row is much darker than the sides.
 	AddSkyFace(verts, indices,
 		Vec3f(-0.5f, -0.5f, -0.5f), Vec3f( 0.5f, -0.5f, -0.5f),
 		Vec3f( 0.5f, -0.5f,  0.5f), Vec3f(-0.5f, -0.5f,  0.5f),
-		w, h * 2.0f, w * 2.0f, h * 3.0f);
+		w, h * 2.0f, w * 2.0f, h * 3.0f, SColor(0, 255, 255, 255));
 
 	SMaterial material;
 	material.DisableAllFlags();
