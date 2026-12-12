@@ -40,6 +40,10 @@ class Entity
 	Vec3f interp_from_rotation;
 	Vec3f interp_from_scale;
 
+	// Only entities with predictable motion opt in. Players change direction
+	// too abruptly, so extrapolating them causes visible teleport corrections.
+	bool extrapolate = false;
+
 	InterpSnapshot@[] interp_history;
 
 	Entity()
@@ -161,7 +165,8 @@ class Entity
 		if (FindInterpPair(render_tick, a, b))
 		{
 			InterpSnapshot@ last = interp_history[interp_history.size() - 1];
-			if (render_tick > float(last.tick) && interp_history.size() >= 2)
+			if (extrapolate && render_tick > float(last.tick)
+				&& interp_history.size() >= 2)
 			{
 				// The render clock has run past the newest packet. Extrapolate
 				// briefly from the last two states instead of freezing on the

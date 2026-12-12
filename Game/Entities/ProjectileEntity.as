@@ -7,6 +7,12 @@ class ProjectileEntity : Entity
 	Vec3f velocity;
 	float lifetime = 3.0f;
 
+	ProjectileEntity()
+	{
+		// Constant-velocity motion is safe to extrapolate for one or two ticks.
+		extrapolate = true;
+	}
+
 	void TickServer()
 	{
 		float dt = 1.0f / float(getTicksASecond());
