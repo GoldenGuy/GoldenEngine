@@ -346,8 +346,8 @@ class DemoGame : Game
 		Render::SetAlphaBlend(false);
 		Render::SetZBuffer(true, true);
 		Render::ClearZ();
-		DrawCube(Vec3f(0.0f, -0.5f, 0.0f), Vec3f(400.0f, 1.0f, 400.0f),
-			0.0f, "default.png", SColor(0xff305030));
+		DrawCube(CUBE_GROUND, Vec3f(0.0f, -0.5f, 0.0f),
+			Vec3f(400.0f, 1.0f, 400.0f));
 		entities.Render(render_tick);
 
 		// Do not leak the 3D camera transform into KAG's 2D HUD layers.

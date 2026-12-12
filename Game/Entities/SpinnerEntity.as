@@ -20,6 +20,7 @@ class SpinnerEntity : Entity
 
 	void Render(float render_tick)
 	{
-		DrawCube(GetRenderPosition(render_tick), Vec3f(1.0f, 1.0f, 1.0f), angle.Get());
+		DrawCube(CUBE_PROP, GetRenderPosition(render_tick),
+			Vec3f(1.0f, 1.0f, 1.0f), angle.Get());
 	}
 }

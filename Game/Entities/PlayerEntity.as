@@ -83,7 +83,8 @@ class PlayerEntity : Entity
 		Vec3f position = GetRenderPosition(render_tick);
 		float yaw = GetRenderRotation(render_tick).y;
 
-		DrawCube(position, Vec3f(0.7f, 1.7f, 0.7f), yaw);
-		DrawCube(position + Vec3f(0.0f, 1.05f, 0.0f), Vec3f(0.45f, 0.45f, 0.45f), yaw);
+		DrawCube(CUBE_PROP, position, Vec3f(0.7f, 1.7f, 0.7f), yaw);
+		DrawCube(CUBE_PROP, position + Vec3f(0.0f, 1.05f, 0.0f),
+			Vec3f(0.45f, 0.45f, 0.45f), yaw);
 	}
 }
