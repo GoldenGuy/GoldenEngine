@@ -42,13 +42,15 @@ class Game : EntityFactory
 	// Server: authoritative state of one player's entity, used for the
 	// per-tick input-state packet. Return false if the entity does not exist.
 	bool GetPlayerState(u16 netid, u32&out seq, Vec3f&out position,
-		float&out vel_y, bool&out grounded)
+		float&out vel_y, bool&out grounded, u16&out health, bool&out alive,
+		u16&out kills, u16&out deaths)
 	{
 		return false;
 	}
 
 	// Remote client: authoritative correction for the local player.
-	void OnLocalState(u32 seq, Vec3f position, float vel_y, bool grounded) {}
+	void OnLocalState(u32 seq, Vec3f position, float vel_y, bool grounded,
+		u16 health, bool alive, u16 kills, u16 deaths) {}
 
 	// Remote client: welcome/resync received; discard prediction history.
 	void OnClientReset() {}

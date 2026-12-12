@@ -14,6 +14,7 @@ void SpawnProjectile(EntityManager@ entities, PlayerEntity@ player)
 	projectile.owner_netid = player.owner_netid;
 	projectile.velocity = direction * 35.0f;
 	projectile.SetPosition(origin);
+	projectile.prev_position = origin;
 	projectile.SetName("projectile");
 	entities.Add(projectile);
 }

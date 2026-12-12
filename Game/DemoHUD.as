@@ -25,6 +25,16 @@ void DrawDemoHUD(Game@ game, u32 local_seq, u32 ack_seq, uint history_size)
 		ImGui::Text("pos " + formatFloat(p.x, "", 0, 1) + ", "
 			+ formatFloat(p.y, "", 0, 1) + ", "
 			+ formatFloat(p.z, "", 0, 1));
+
+		PlayerEntity@ player = cast<PlayerEntity>(local_entity);
+		if (player !is null)
+		{
+			ImGui::Text("hp " + player.health.Get() + "/" + PLAYER_MAX_HEALTH
+				+ "  kills " + player.kills.Get()
+				+ "  deaths " + player.deaths.Get());
+			if (!player.alive.Get())
+				ImGui::Text("DEAD - respawning");
+		}
 	}
 
 	ImGui::End();

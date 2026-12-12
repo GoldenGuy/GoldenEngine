@@ -5,6 +5,7 @@
 class ProjectileEntity : Entity
 {
 	Vec3f velocity;
+	Vec3f prev_position;
 	float lifetime = 3.0f;
 
 	ProjectileEntity()
@@ -23,6 +24,7 @@ class ProjectileEntity : Entity
 			return;
 		}
 
+		prev_position = GetPosition();
 		Vec3f next = GetPosition() + velocity * dt;
 		SetPosition(next);
 		if (GetPhysics().PointBlocked(next))
@@ -31,6 +33,7 @@ class ProjectileEntity : Entity
 
 	void Render(float render_tick)
 	{
+		if (dead) return;
 		DrawCube(GetRenderPosition(render_tick),
 			Vec3f(0.18f, 0.18f, 0.18f), 0.0f, SColor(0xffff8020));
 	}

@@ -104,7 +104,12 @@ class NetworkClient
 			position.z = stream.read_f32();
 			float vel_y = stream.read_f32();
 			bool grounded = stream.read_bool();
-			game.OnLocalState(seq, position, vel_y, grounded);
+			u16 health = stream.read_u16();
+			bool alive = stream.read_bool();
+			u16 kills = stream.read_u16();
+			u16 deaths = stream.read_u16();
+			game.OnLocalState(seq, position, vel_y, grounded,
+				health, alive, kills, deaths);
 		}
 		else if (cmd == net_cmds.reject)
 		{

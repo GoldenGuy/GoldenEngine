@@ -13,6 +13,7 @@
 #include "PredictionHistory.as"
 #include "DemoWorld.as"
 #include "Projectiles.as"
+#include "Combat.as"
 #include "DemoHUD.as"
 
 class DemoGame : Game
@@ -89,7 +90,7 @@ class DemoGame : Game
 		u16 netid = GetNetwork().GetLocalNetid();
 		if (netid == GE_NULL_ID) return;
 		PlayerEntity@ entity = cast<PlayerEntity>(entities.GetPlayerEntity(netid));
-		if (entity is null) return;
+		if (entity is null || !entity.alive.Get()) return;
 
 		prediction.Push(local_input);
 		entity.ApplyPrediction(local_input);
@@ -97,7 +98,8 @@ class DemoGame : Game
 
 	// Rewind to the authoritative state, then replay every input the server
 	// had not consumed yet. This is what makes prediction converge.
-	void OnLocalState(u32 seq, Vec3f position, float vel_y, bool grounded)
+	void OnLocalState(u32 seq, Vec3f position, float vel_y, bool grounded,
+		u16 health, bool alive, u16 kills, u16 deaths)
 	{
 		if (!prediction.Acknowledge(seq)) return;
 
@@ -110,13 +112,18 @@ class DemoGame : Game
 		entity.SetPosition(position);
 		entity.vel_y.Set(vel_y);
 		entity.grounded.Set(grounded);
+		entity.health.Set(health);
+		entity.alive.Set(alive);
+		entity.kills.Set(kills);
+		entity.deaths.Set(deaths);
 
 		for (uint i = 0; i < prediction.Size(); i++)
 			entity.ApplyPrediction(prediction.Get(i).input);
 	}
 
 	bool GetPlayerState(u16 netid, u32&out seq, Vec3f&out position,
-		float&out vel_y, bool&out grounded)
+		float&out vel_y, bool&out grounded, u16&out health, bool&out alive,
+		u16&out kills, u16&out deaths)
 	{
 		PlayerEntity@ entity = cast<PlayerEntity>(entities.GetPlayerEntity(netid));
 		if (entity is null) return false;
@@ -124,6 +131,10 @@ class DemoGame : Game
 		position = entity.GetPosition();
 		vel_y = entity.vel_y.Get();
 		grounded = entity.grounded.Get();
+		health = entity.health.Get();
+		alive = entity.alive.Get();
+		kills = entity.kills.Get();
+		deaths = entity.deaths.Get();
 		return true;
 	}
 
@@ -132,6 +143,7 @@ class DemoGame : Game
 		EnsurePlayerEntities();
 		entities.Tick();
 		TickPlayerFiring(entities);
+		ResolveProjectileHits(entities);
 	}
 
 	void TickClient()
@@ -222,7 +234,7 @@ class DemoGame : Game
 
 		PlayerEntity@ entity = PlayerEntity();
 		entity.owner_netid = netid;
-		entity.SetPosition(Vec3f(0.0f, 2.0f, 0.0f));
+		entity.SetPosition(PlayerSpawnPosition(netid));
 		entity.SetName(player.getUsername());
 		entities.Add(entity);
 	}

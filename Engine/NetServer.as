@@ -254,7 +254,12 @@ class NetworkServer
 			Vec3f position;
 			float vel_y;
 			bool grounded;
-			if (!game.GetPlayerState(peer.netid, seq, position, vel_y, grounded)) continue;
+			u16 health;
+			bool alive;
+			u16 kills;
+			u16 deaths;
+			if (!game.GetPlayerState(peer.netid, seq, position, vel_y, grounded,
+				health, alive, kills, deaths)) continue;
 			if (seq == 0 || seq <= peer.last_state_seq) continue;
 			peer.last_state_seq = seq;
 
@@ -267,6 +272,10 @@ class NetworkServer
 			state.write_f32(position.z);
 			state.write_f32(vel_y);
 			state.write_bool(grounded);
+			state.write_u16(health);
+			state.write_bool(alive);
+			state.write_u16(kills);
+			state.write_u16(deaths);
 			SendTo(player, net_cmds.input_state, state);
 		}
 	}
