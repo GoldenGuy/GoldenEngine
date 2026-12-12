@@ -124,11 +124,17 @@ void DrawCube(CubeStyle style, Vec3f center, Vec3f size, float yaw_deg = 0.0f)
 	SMesh@ mesh = GetCubeMesh(style);
 	if (mesh is null) return;
 
-	float[] model;
-	Matrix::MakeIdentity(model);
-	Matrix::SetScale(model, size.x, size.y, size.z);
+	// KAG's SetScale and SetRotationDegrees each overwrite the whole matrix,
+	// so build them separately and combine them before translating.
+	float[] scale, rotation, model;
+	Matrix::MakeIdentity(scale);
+	Matrix::SetScale(scale, size.x, size.y, size.z);
+
+	Matrix::MakeIdentity(rotation);
 	if (yaw_deg != 0.0f)
-		Matrix::SetRotationDegrees(model, 0.0f, yaw_deg, 0.0f);
+		Matrix::SetRotationDegrees(rotation, 0.0f, yaw_deg, 0.0f);
+
+	Matrix::Multiply(scale, rotation, model);
 	Matrix::SetTranslation(model, center.x, center.y, center.z);
 	Render::SetModelTransform(model);
 	mesh.RenderMeshWithMaterial();
