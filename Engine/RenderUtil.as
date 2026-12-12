@@ -71,6 +71,8 @@ void BuildCubeMesh(SMesh@ mesh, float uv_tile = 1.0f)
 	material.AddTexture("default.png", 0);
 	material.SetFlag(SMaterial::COLOR_MASK, true);
 	material.SetFlag(SMaterial::TEXTURE_WRAP, false);
+	material.SetFlag(SMaterial::BILINEAR_FILTER, true);
+	material.SetFlag(SMaterial::USE_MIP_MAPS, true);
 	material.SetFlag(SMaterial::ZBUFFER, true);
 	material.SetFlag(SMaterial::ZWRITE_ENABLE, true);
 	material.SetFlag(SMaterial::BACK_FACE_CULLING, false);
