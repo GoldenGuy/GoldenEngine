@@ -471,13 +471,12 @@ Skybox details:
   engine's `RenderBackground` pass calls it before world geometry; then
   `DemoGame::Render` restores the world transform, Z state and `ClearZ()`.
 - Top and bottom faces use their natural rows: `+Y` is the top row, `-Y` is the
-  bottom row. Keep that mapping when editing the cross layout and test from
-  several yaw/pitch angles for seams.
-- The top row is authored much brighter than the upper side faces, and the
-  bottom row much darker. `SkyboxEntity` therefore passes a per-face tint
-  through vertex color; `skybox.vert/frag` multiply by it, and alpha `0` on the
-  bottom face applies a 3× brightness boost. This keeps the zenith/nadir from
-  popping against the sides.
+  bottom row. The user fixed the face orientation by changing both the vertex
+  order and the UVs; keep that mapping when editing the cross layout and test
+  from several yaw/pitch angles for seams.
+- `skybox.frag` still supports a per-face brightness boost through vertex color
+  alpha (`0` = 3×), but the current faces are white/alpha 1, so it is neutral.
+  If the cross texture's face exposure is changed, this hook is available.
 
 Shader sources resolve through the KAG shader search path, which starts at
 `Mods/GoldenEngine/Shaders/`. The game's sources live in `Game/Shaders/`, so
