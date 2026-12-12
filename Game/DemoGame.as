@@ -1,0 +1,229 @@
+
+// Concrete demo game. Engine.as only talks to the Game base class; this class
+// wires the demo world, local input, prediction and the debug overlay together.
+
+#include "Entities/PlayerEntity.as"
+#include "Entities/PropEntity.as"
+#include "Entities/SpinnerEntity.as"
+#include "Entities/ProjectileEntity.as"
+#include "Entities/GroundEntity.as"
+#include "Entities/SkyboxEntity.as"
+
+#include "PlayerInput.as"
+#include "PredictionHistory.as"
+#include "DemoWorld.as"
+#include "Projectiles.as"
+#include "DemoHUD.as"
+
+class DemoGame : Game
+{
+	PlayerInputController input_controller;
+	PredictionHistory prediction;
+
+	void RegisterEntities(EntityRegistry@ registry)
+	{
+		PlayerEntity player;
+		registry.Register(0, "player", player.SchemaHash());
+
+		PropEntity prop;
+		registry.Register(1, "prop", prop.SchemaHash());
+
+		SpinnerEntity spinner;
+		registry.Register(2, "spinner", spinner.SchemaHash());
+
+		ProjectileEntity projectile;
+		registry.Register(3, "projectile", projectile.SchemaHash());
+
+		GroundEntity ground;
+		registry.Register(5, "ground", ground.SchemaHash());
+
+		SkyboxEntity skybox;
+		registry.Register(4, "skybox", skybox.SchemaHash());
+	}
+
+	void OnInit()
+	{
+		AddDemoPhysics();
+
+		if (!isServer()) return;
+
+		SpawnDemoWorld(this);
+		EnsurePlayerEntities();
+	}
+
+	void ResetPlayerInput(u16 netid)
+	{
+		PlayerEntity@ entity = cast<PlayerEntity>(entities.GetPlayerEntity(netid));
+		if (entity !is null) entity.last_input_seq = 0;
+	}
+
+	void OnClientReset()
+	{
+		prediction.Clear();
+		local_input_seq = 0;
+		next_input_seq = 1;
+	}
+
+	Entity@ Create(u16 type)
+	{
+		if (type == 0) return @PlayerEntity();
+		if (type == 1) return @PropEntity();
+		if (type == 2) return @SpinnerEntity();
+		if (type == 3) return @ProjectileEntity();
+		if (type == 4) return @SkyboxEntity();
+		if (type == 5) return @GroundEntity();
+		return null;
+	}
+
+	void UpdateLocalInput()
+	{
+		input_controller.Update(local_input);
+		has_local_input = true;
+	}
+
+	// Remote client: run the local player immediately with this tick's input.
+	// The server later confirms which input sequence it processed.
+	void PredictLocalPlayer()
+	{
+		if (!GetNetwork().IsReady()) return;
+		u16 netid = GetNetwork().GetLocalNetid();
+		if (netid == GE_NULL_ID) return;
+		PlayerEntity@ entity = cast<PlayerEntity>(entities.GetPlayerEntity(netid));
+		if (entity is null) return;
+
+		prediction.Push(local_input);
+		entity.ApplyPrediction(local_input);
+	}
+
+	// Rewind to the authoritative state, then replay every input the server
+	// had not consumed yet. This is what makes prediction converge.
+	void OnLocalState(u32 seq, Vec3f position, float vel_y, bool grounded)
+	{
+		if (!prediction.Acknowledge(seq)) return;
+
+		u16 netid = GetNetwork().GetLocalNetid();
+		PlayerEntity@ entity = cast<PlayerEntity>(entities.GetPlayerEntity(netid));
+		if (entity is null) return;
+
+		entity.predicted = true;
+		entity.has_interp = false;
+		entity.SetPosition(position);
+		entity.vel_y.Set(vel_y);
+		entity.grounded.Set(grounded);
+
+		for (uint i = 0; i < prediction.Size(); i++)
+			entity.ApplyPrediction(prediction.Get(i).input);
+	}
+
+	bool GetPlayerState(u16 netid, u32&out seq, Vec3f&out position,
+		float&out vel_y, bool&out grounded)
+	{
+		PlayerEntity@ entity = cast<PlayerEntity>(entities.GetPlayerEntity(netid));
+		if (entity is null) return false;
+		seq = entity.last_input_seq;
+		position = entity.GetPosition();
+		vel_y = entity.vel_y.Get();
+		grounded = entity.grounded.Get();
+		return true;
+	}
+
+	void TickServer()
+	{
+		EnsurePlayerEntities();
+		entities.Tick();
+		TickPlayerFiring(entities);
+	}
+
+	void TickClient()
+	{
+		CPlayer@ local = getLocalPlayer();
+		if (local is null) return;
+
+		// Keep the camera still until the welcome baseline has created the
+		// local entity; otherwise every join looks like a missing-entity bug.
+		if (!GetNetwork().IsReady()) return;
+
+		u16 local_netid = GetNetwork().GetLocalNetid();
+		if (local_netid == GE_NULL_ID) return;
+		Entity@ entity = entities.GetPlayerEntity(local_netid);
+		if (entity is null) return;
+
+		float render_tick = GetNetwork().GetRenderTick();
+		camera.position = entity.GetRenderPosition(render_tick)
+			+ Vec3f(0.0f, 1.6f, 0.0f);
+		// KAG's Quaternion(roll, pitch, yaw) helper rotates around X, Y, Z.
+		// Camera yaw is around Y, camera pitch around X, so pass (pitch, yaw, 0).
+		camera.angle = Quaternion(
+			input_controller.pitch * Maths::Pi / 180.0f,
+			input_controller.yaw * Maths::Pi / 180.0f,
+			0.0f);
+	}
+
+	void Render(float render_tick)
+	{
+		if (getLocalPlayer() is null) return;
+
+		float[] model;
+		Matrix::MakeIdentity(model);
+
+		float[] view = camera.getViewMatrix();
+
+		float[] projection;
+		Matrix::MakeIdentity(projection);
+		Matrix::MakePerspective(projection,
+			Maths::Pi / 180.0f * 90.0f,
+			float(getScreenWidth()) / float(getScreenHeight()),
+			0.01f, 200.0f);
+
+		// Background entities set up their own view/depth state. Restore the
+		// world transform and clear depth before drawing the actual scene.
+		entities.RenderBackground(render_tick);
+
+		Render::SetTransform(model, view, projection);
+		Render::SetAlphaBlend(false);
+		Render::SetZBuffer(true, true);
+		Render::ClearZ();
+		entities.Render(render_tick);
+
+		// Do not leak the 3D camera transform into KAG's 2D HUD layers.
+		Render::SetTransformScreenspace();
+
+		DrawDemoHUD(this, local_input_seq, prediction.last_acked,
+			prediction.Size());
+	}
+
+	void OnPlayerJoinServer(CPlayer@ player)
+	{
+		if (player !is null)
+			Print("[GE] player joined: " + player.getUsername()
+				+ " netid=" + player.getNetworkID(), PrintColor::WHT);
+		EnsurePlayerEntity(player);
+	}
+
+	void OnPlayerLeaveServer(CPlayer@ player)
+	{
+		if (player is null) return;
+		Entity@ entity = entities.GetPlayerEntity(player.getNetworkID());
+		if (entity !is null)
+			entities.Remove(entity.id);
+	}
+
+	void EnsurePlayerEntities()
+	{
+		for (int i = 0; i < int(getPlayersCount()); i++)
+			EnsurePlayerEntity(getPlayer(i));
+	}
+
+	void EnsurePlayerEntity(CPlayer@ player)
+	{
+		if (player is null) return;
+		u16 netid = player.getNetworkID();
+		if (entities.GetPlayerEntity(netid) !is null) return;
+
+		PlayerEntity@ entity = PlayerEntity();
+		entity.owner_netid = netid;
+		entity.SetPosition(Vec3f(0.0f, 2.0f, 0.0f));
+		entity.SetName(player.getUsername());
+		entities.Add(entity);
+	}
+};

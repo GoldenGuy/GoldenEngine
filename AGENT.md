@@ -21,7 +21,13 @@ GoldenEngine/
                      rendering, shaders, camera, debug helpers. Nothing in here
                      may know about a concrete game's models or world.
   Game/              The concrete game. Main.as is the entry point.
-    Main.as          DemoGame, input, HUD, demo scene.
+    Main.as          Entry point; only includes DemoGame.as and StartGame().
+    DemoGame.as      DemoGame : Game. Composition root for demo behavior.
+    PlayerInput.as   First-person input sampling / focus / mouse capture.
+    PredictionHistory.as  Client input-history buffer for reconciliation.
+    DemoWorld.as     Demo box physics + initial entity spawning.
+    Projectiles.as   Demo projectile spawning / fire-edge handling.
+    DemoHUD.as       Demo debug overlay.
     Shaders/         Game GLSL sources compiled by Render::CompileShader.
     Entities/        PlayerEntity, PropEntity, SpinnerEntity, ProjectileEntity,
                      SkyboxEntity, GroundEntity.
@@ -197,8 +203,9 @@ step per tick; rendering interpolates with the render tick.
 ### 3.2 Game layer
 
 `Engine/Game.as` defines `Game : EntityFactory`, the base class a concrete game
-derives from. `Game/Main.as` defines `DemoGame : Game` and the `StartGame()`
-factory.
+derives from. `Game/Main.as` is the thin entry point; `Game/DemoGame.as` defines
+`DemoGame : Game`, while input, world setup, projectiles, prediction history and
+the debug HUD live in their own `Game/*.as` helper files.
 
 Overridable parts:
 
@@ -328,8 +335,9 @@ owned entity was skipped.
 - `MoveActor(position, velocity, half_extents, dt)` — vertical then horizontal
   resolution, returns position/velocity/grounded
 
-The demo game adds the same static boxes on both sides in `DemoGame::OnInit` so
-client prediction collides with the same world. `PlayerEntity` and
+The demo game adds the same static boxes on both sides through
+`DemoWorld::AddDemoPhysics()` so client prediction collides with the same world.
+`PlayerEntity` and
 `ProjectileEntity` are the users of this API.
 
 This is not a general 3D physics engine: no rotation, no broadphase, no swept

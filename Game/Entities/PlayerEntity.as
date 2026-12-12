@@ -37,7 +37,6 @@ class PlayerEntity : Entity
 	NetBool@ grounded;
 	u32 last_input_seq = 0; // server: last input consumed by TickServer
 	InputState last_input;  // server: last input ticked (not replicated)
-	bool has_last_input = false;
 	bool prev_fire1 = false;
 	bool fire_pressed = false; // one-tick edge, consumed by DemoGame
 
@@ -50,6 +49,26 @@ class PlayerEntity : Entity
 		local_owner_predicted = true;
 	}
 
+	// Shared by server simulation and client prediction: identical movement,
+	// collision and rotation for the same input on both sides.
+	void ApplyInput(InputState input)
+	{
+		float dt = 1.0f / float(getTicksASecond());
+		PhysicsMoveResult result = SimulatePlayerMove(GetPosition(), vel_y.Get(), input, dt);
+
+		SetPosition(result.position);
+		vel_y.Set(result.velocity.y);
+		grounded.Set(result.grounded);
+		SetRotation(Vec3f(0.0f, input.yaw, 0.0f));
+	}
+
+	void ApplyPrediction(InputState input)
+	{
+		predicted = true;
+		has_interp = false;
+		ApplyInput(input);
+	}
+
 	void TickServer()
 	{
 		if (owner_netid == GE_NULL_ID) return;
@@ -58,19 +77,12 @@ class PlayerEntity : Entity
 		if (!GetNetwork().GetInput(owner_netid, input)) return;
 		last_input_seq = input.seq;
 		last_input = input;
-		has_last_input = true;
 
 		bool firing = input.Has(InputBit::fire1);
 		fire_pressed = firing && !prev_fire1;
 		prev_fire1 = firing;
 
-		float dt = 1.0f / float(getTicksASecond());
-		PhysicsMoveResult result = SimulatePlayerMove(GetPosition(), vel_y.Get(), input, dt);
-
-		SetPosition(result.position);
-		vel_y.Set(result.velocity.y);
-		grounded.Set(result.grounded);
-		SetRotation(Vec3f(0.0f, input.yaw, 0.0f));
+		ApplyInput(input);
 	}
 
 	void Render(float render_tick)

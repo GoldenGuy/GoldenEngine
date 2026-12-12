@@ -1,6 +1,6 @@
 
 // Thin facade that owns the server/client objects and routes KAG commands.
-// There is no NeworkClient on localhost: one context is both sides.
+// There is no NetworkClient on localhost: one context is both sides.
 
 class Network
 {

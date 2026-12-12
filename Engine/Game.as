@@ -23,7 +23,6 @@ class Game : EntityFactory
 		GetPhysics().Clear();
 		RegisterEntities(registry);
 		entities.Attach(this, registry);
-		Print("[GE] Game.Init factory=" + (entities.GetFactory() is null ? "null" : "ok"), PrintColor::WHT);
 		OnInit();
 	}
 
