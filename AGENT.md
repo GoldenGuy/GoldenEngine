@@ -18,7 +18,8 @@ GoldenEngine/
                      Treat as the "operating system" layer; change only when
                      KAG bootstrap behavior really needs changing.
   Engine/            Reusable framework: maths, entities, networking, physics,
-                     rendering, camera, debug helpers.
+                     rendering, shaders, camera, debug helpers.
+  Shaders/           GLSL sources compiled by Render::CompileShader.
   Game/              The concrete game. Main.as is the entry point.
     Main.as          DemoGame, input, HUD, demo scene.
     Entities/        PlayerEntity, PropEntity, SpinnerEntity, ProjectileEntity.
@@ -155,6 +156,7 @@ prove the remote-client path.
 #include "Maths/Maths.as"
 #include "Physics.as"
 #include "Debug.as"
+#include "Shader.as"
 #include "RenderUtil.as"
 
 #include "NetProtocol.as"
@@ -382,6 +384,48 @@ Matrix::SetTranslation(model, x, y, z);
 `SetScale` and `SetRotationDegrees` each reset the matrix; they cannot both be
 applied directly to the same matrix. Build separate matrices and multiply.
 
+#### Shaders
+
+KAG's shader path is `Render::CompileShader` + `SMaterial::SetShader`; it is
+unrelated to the older `Driver` shader API. `Engine/Shader.as` wraps it:
+
+```angelscript
+Render::Shader@ Render::CompileShader(
+    const string&in vertexShaderPath,
+    const string&in fragmentShaderPath,
+    SMaterial::MType baseType,
+    Render::UniformCallback@ callback,
+    any@ userData = null);
+
+// callback signature
+void MyUniforms(Render::Uniforms&in fragment,
+                Render::Uniforms&in vertex,
+                any@ userData);
+```
+
+`ShaderProgram` owns one compiled handle; `ShaderLibrary` compiles by name and
+looks programs up by name. `g_shaders` is created only on clients; it is `null`
+on dedicated servers. `Game::GetShaders()` exposes it to game code.
+
+Current pipeline:
+
+- `Shaders/unlit.vert` / `unlit.frag` are the default cube program.
+- Vertex shaders use the fixed-function compatibility layout:
+  `gl_ModelViewProjectionMatrix`, `gl_Vertex`, `gl_MultiTexCoord0`,
+  `gl_TexCoord[0]`, `gl_Color`. Do **not** add `#version`.
+- Fragment shader samples `baseMap` and multiplies by `uTint`.
+- `DrawCube` sets `g_shader_tint` from its `color` argument immediately before
+  drawing. `ShaderTintCallback` pushes that to the `uTint` uniform.
+- Shader assignment happens in `BuildCubeMesh` **before** `mesh.BuildMesh()`;
+  this is the verified working order.
+- If compilation fails the program is invalid, `EnsureCubeMeshes` falls back to
+  the fixed-function material path, and a red `[GE] shader '...' failed`
+  message is printed.
+
+Shader sources resolve relative to `Mods/GoldenEngine/Shaders/`; pass only the
+file name (`"unlit.vert"`), not a full OS path. Shader changes require a KAG
+restart (the library caches compiled programs for the session).
+
 ### 3.7 Camera and controls
 
 `Engine/Camera.as` stores position and Euler angles, and builds the view matrix.
@@ -419,37 +463,49 @@ These have all caused real bugs in this repo.
 4. **Material color needs lighting + emissive.**
    See the material recipe above.
 
-5. **Command routing is directional.**
+5. **`SColor` has getters, not `.r/.g/.b/.a` fields.**
+   Use `color.getRed()`, `getGreen()`, `getBlue()`, `getAlpha()` (each 0–255).
+   Writing `color.r` is a compile error. In this mod a compile error after
+   `onInit` can leave a black window with no HUD, so read the log before
+   debugging rendering.
+
+6. **Shader callbacks must use the exact callback type.**
+   `Render::Uniforms` is a value type: parameters are `Render::Uniforms&in`, not
+   `Render::Uniforms@`. `SetFloat`/`SetInt`/`SetFloatArray`/`SetIntArray` return
+   `Uniforms&` and can be chained. A program with a callback is safe to attach
+   only after it compiled successfully.
+
+7. **Command routing is directional.**
    Server and client command ids come from `CRules::addCommandID`. Register names
    in the same order on both sides. Use the returned ids, not hard-coded bytes.
 
-6. **`CBitStream` has no raw bit read/write.**
+8. **`CBitStream` has no raw bit read/write.**
    It has `write_u8/u16/u32/f32/bool/string/Vec2f`, `saferead_*`, and
    `writeBitStream`. `overwrite_at_bit_u8/u16` takes a **bit** index, not a byte
    index. Use `getBitsUsed`, `getBytesUsed`, `ResetBitIndex`, `SetBitIndex`.
 
-7. **Rotation is Euler.**
+9. **Rotation is Euler.**
    `Transform.rotation` is `Vec3f`, not `Quaternion`. Use Euler Y for yaw.
    `Quaternion` exists and has `toEuler(Vec3f&out)` / `getMatrix()` if needed.
 
-8. **KAG arrays/strings.**
+10. **KAG arrays/strings.**
    Use KAG Manual APIs (`size()`, `push_back`, `resize`, `getHash`, etc.). Do not
    assume C++ standard-library behavior.
 
-9. **`Render::addScript`/`RemoveScript`.**
+11. **`Render::addScript`/`RemoveScript`.**
    Register only on clients, store the returned id in a rules variable, and
    remove the old id on reload. Never register twice per reload.
 
-10. **No vanilla content.**
+12. **No vanilla content.**
     Do not load KAG maps, spawn KAG blobs/objects, or enable vanilla HUD/menus.
     The dummy blob in `onInit` exists only to avoid a KAG overlay; it is not
     gameplay.
 
-11. **Logs can lie early.**
+13. **Logs can lie early.**
     A zero-byte log, black window, or missing `[GE]` before ~20 s usually means
     KAG is still loading, not that the mod failed.
 
-12. **Do not leave test processes behind.**
+14. **Do not leave test processes behind.**
     The user tests manually. Kill KAG after automated verification.
 
 ---
@@ -487,6 +543,8 @@ Working and user-verified:
 - projectile replication
 - simple AABB physics, jumping, standing on props
 - textured, material-colored cached `SMesh` cubes
+- GLSL shader library (`Engine/Shader.as`, `Shaders/unlit.*`) applied to cube
+  materials, with a per-draw `uTint` uniform callback
 - no vanilla map/HUD/gameplay
 
 Known limitations / likely next work:

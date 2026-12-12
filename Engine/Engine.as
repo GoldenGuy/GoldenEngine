@@ -5,6 +5,7 @@
 #include "Maths/Maths.as"
 #include "Physics.as"
 #include "Debug.as"
+#include "Shader.as"
 #include "RenderUtil.as"
 
 #include "NetProtocol.as"
@@ -41,6 +42,14 @@ void onReload(CRules@ this)
 
 	// Entities and their types must exist before the schema hash is computed.
 	NetworkAttach(game);
+
+	if (isClient())
+	{
+		if (g_shaders is null)
+			@g_shaders = ShaderLibrary();
+		g_shaders.Compile("unlit", "unlit.vert", "unlit.frag",
+			SMaterial::SOLID, @ShaderTintCallback);
+	}
 
 	Print("[GE] " + RoleName() + " ready, schema=" + game.registry.GlobalSchemaHash(), PrintColor::GRN);
 

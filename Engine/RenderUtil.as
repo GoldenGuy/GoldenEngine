@@ -20,7 +20,8 @@ SMesh g_cube_projectile;
 SMesh g_cube_debug;
 bool g_cube_meshes_ready = false;
 
-void BuildCubeMesh(SMesh@ mesh, float uv_tile = 1.0f, SColor color = SColor(0xffffffff))
+void BuildCubeMesh(SMesh@ mesh, float uv_tile = 1.0f, SColor color = SColor(0xffffffff),
+	Render::Shader@ shader = null)
 {
 	// 24 vertices (4 per face) so every face gets its own 0..uv_tile UVs.
 	// Shared corner vertices would make the texture stretch or wrap badly.
@@ -81,6 +82,8 @@ void BuildCubeMesh(SMesh@ mesh, float uv_tile = 1.0f, SColor color = SColor(0xff
 	material.SetFlag(SMaterial::BACK_FACE_CULLING, false);
 	material.SetFlag(SMaterial::FOG_ENABLE, false);
 	material.SetMaterialType(SMaterial::SOLID);
+	if (shader !is null)
+		material.SetShader(shader);
 
 	mesh.Clear();
 	mesh.SetMaterial(material);
@@ -131,9 +134,17 @@ void EnsureCubeMeshes()
 	if (g_cube_meshes_ready) return;
 	g_cube_meshes_ready = true;
 
-	BuildCubeMesh(g_cube_prop, 1.0f, SColor(0xffffd24a));
-	BuildCubeMesh(g_cube_ground, 100.0f, SColor(0xff305030));
-	BuildCubeMesh(g_cube_projectile, 1.0f, SColor(0xffff8020));
+	Render::Shader@ shader = null;
+	if (g_shaders !is null)
+	{
+		ShaderProgram@ program = g_shaders.Get("unlit");
+		if (program !is null && program.IsValid())
+			@shader = program.GetHandle();
+	}
+
+	BuildCubeMesh(g_cube_prop, 1.0f, SColor(0xffffd24a), shader);
+	BuildCubeMesh(g_cube_ground, 100.0f, SColor(0xff305030), shader);
+	BuildCubeMesh(g_cube_projectile, 1.0f, SColor(0xffff8020), shader);
 	BuildDebugCubeMesh(g_cube_debug);
 }
 
@@ -157,6 +168,10 @@ void DrawCube(CubeStyle style, Vec3f center, Vec3f size, float yaw_deg = 0.0f,
 	SMaterial@ material = mesh.GetMaterial();
 	if (material !is null)
 		material.SetEmissiveColor(color);
+
+	// Shader cubes read the same color through uTint. Keeping one source
+	// (the DrawCube color) means callers do not care which path is active.
+	SetShaderTint(color);
 
 	// KAG's SetScale and SetRotationDegrees each overwrite the whole matrix,
 	// so build them separately and combine them before translating.

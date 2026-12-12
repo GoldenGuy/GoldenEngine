@@ -29,6 +29,9 @@ class Game : EntityFactory
 
 	Entity@ Create(u16 type) { return null; }
 
+	// GPU shader registry. null on dedicated servers (no renderer).
+	ShaderLibrary@ GetShaders() { return g_shaders; }
+
 	// ---- overrides -------------------------------------------------------
 	void RegisterEntities(EntityRegistry@ registry) {}
 	void OnInit() {}
