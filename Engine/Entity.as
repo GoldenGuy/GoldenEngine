@@ -4,6 +4,19 @@
 // Server side owns the authoritative entity list; client side owns replicas.
 // Entity ids are dense: 0 is "no id", 0xFFFF is reserved.
 
+// One received transform state. Clients keep a short history so the render
+// clock can interpolate between the two snapshots that surround it instead of
+// only between "the last two packets"; network jitter then stays smooth.
+const uint GE_INTERP_HISTORY_MAX = 8;
+
+class InterpSnapshot
+{
+	u32 tick = 0;
+	Vec3f position;
+	Vec3f rotation;
+	Vec3f scale;
+};
+
 class Entity
 {
 	u16 id = 0;
@@ -26,6 +39,8 @@ class Entity
 	Vec3f interp_from_position;
 	Vec3f interp_from_rotation;
 	Vec3f interp_from_scale;
+
+	InterpSnapshot@[] interp_history;
 
 	Entity()
 	{
@@ -78,8 +93,73 @@ class Entity
 		BeginInterpolation();
 	}
 
+	void PushInterpSnapshot(u32 tick)
+	{
+		InterpSnapshot@ state = InterpSnapshot();
+		state.tick = tick;
+		state.position = position.Get();
+		state.rotation = rotation.Get();
+		state.scale = scale.Get();
+
+		if (interp_history.size() > 0)
+		{
+			InterpSnapshot@ last = interp_history[interp_history.size() - 1];
+			if (last.tick >= tick)
+			{
+				// Same tick (baseline + snapshot in one frame): keep the newest.
+				interp_history[interp_history.size() - 1] = state;
+				return;
+			}
+		}
+
+		interp_history.push_back(state);
+		while (interp_history.size() > GE_INTERP_HISTORY_MAX)
+			interp_history.removeAt(0);
+	}
+
+	// Returns true when the history bracketed render_tick; alpha is then the
+	// interpolation fraction between a.tick and b.tick.
+	bool FindInterpPair(float render_tick, InterpSnapshot@&out a, InterpSnapshot@&out b)
+	{
+		if (interp_history.size() < 2) return false;
+
+		InterpSnapshot@ first = interp_history[0];
+		if (render_tick <= float(first.tick))
+		{
+			@a = first;
+			@b = interp_history[1];
+			return true;
+		}
+
+		for (uint i = 1; i < interp_history.size(); i++)
+		{
+			InterpSnapshot@ curr = interp_history[i];
+			if (render_tick <= float(curr.tick))
+			{
+				@a = interp_history[i - 1];
+				@b = curr;
+				return true;
+			}
+		}
+
+		@a = interp_history[interp_history.size() - 2];
+		@b = interp_history[interp_history.size() - 1];
+		return true;
+	}
+
+	float InterpAlpha(float render_tick, InterpSnapshot@ a, InterpSnapshot@ b)
+	{
+		u32 span = b.tick - a.tick;
+		if (span == 0) return 1.0f;
+		return Clamp01((render_tick - float(a.tick)) / float(span));
+	}
+
 	Vec3f GetRenderPosition(float render_tick)
 	{
+		InterpSnapshot@ a;
+		InterpSnapshot@ b;
+		if (FindInterpPair(render_tick, a, b))
+			return a.position.Lerp(b.position, InterpAlpha(render_tick, a, b));
 		if (!has_interp || curr_tick <= prev_tick) return position.Get();
 		float alpha = (render_tick - float(prev_tick)) / float(curr_tick - prev_tick);
 		return interp_from_position.Lerp(position.Get(), Clamp01(alpha));
@@ -87,19 +167,34 @@ class Entity
 
 	Vec3f GetRenderRotation(float render_tick)
 	{
+		InterpSnapshot@ a;
+		InterpSnapshot@ b;
+		if (FindInterpPair(render_tick, a, b))
+		{
+			float t = InterpAlpha(render_tick, a, b);
+			return Vec3f(a.rotation.x,
+				LerpAngleDeg(a.rotation.y, b.rotation.y, t),
+				a.rotation.z);
+		}
 		if (!has_interp || curr_tick <= prev_tick) return rotation.Get();
-		float alpha = (render_tick - float(prev_tick)) / float(curr_tick - prev_tick);
-		alpha = Clamp01(alpha);
-		Vec3f a = interp_from_rotation;
-		Vec3f b = rotation.Get();
-		return Vec3f(a.x, LerpAngleDeg(a.y, b.y, alpha), a.z);
+		float alpha = Clamp01((render_tick - float(prev_tick))
+			/ float(curr_tick - prev_tick));
+		Vec3f from_rot = interp_from_rotation;
+		Vec3f to_rot = rotation.Get();
+		return Vec3f(from_rot.x, LerpAngleDeg(from_rot.y, to_rot.y, alpha),
+			from_rot.z);
 	}
 
 	Vec3f GetRenderScale(float render_tick)
 	{
+		InterpSnapshot@ a;
+		InterpSnapshot@ b;
+		if (FindInterpPair(render_tick, a, b))
+			return a.scale.Lerp(b.scale, InterpAlpha(render_tick, a, b));
 		if (!has_interp || curr_tick <= prev_tick) return scale.Get();
-		float alpha = (render_tick - float(prev_tick)) / float(curr_tick - prev_tick);
-		return interp_from_scale.Lerp(scale.Get(), Clamp01(alpha));
+		float alpha = Clamp01((render_tick - float(prev_tick))
+			/ float(curr_tick - prev_tick));
+		return interp_from_scale.Lerp(scale.Get(), alpha);
 	}
 
 	bool IsDirty()
@@ -148,6 +243,7 @@ class Entity
 		prev_tick = tick;
 		curr_tick = tick;
 		BeginInterpolation();
+		PushInterpSnapshot(tick);
 	}
 
 	void WriteSnapshot(CBitStream@ stream)
@@ -198,6 +294,8 @@ class Entity
 			interp_from_scale = scale.Get();
 			has_interp = true;
 		}
+
+		PushInterpSnapshot(tick);
 	}
 
 	// Consume a snapshot for an entity the client simulates itself. The bytes

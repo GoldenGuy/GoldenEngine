@@ -13,7 +13,7 @@ class NetworkClient
 
 	u32 server_tick = 0;
 	float tick_offset = 0.0f;
-	float interpolation_delay = 1.0f;
+	float interpolation_delay = 3.0f;
 
 	u32 last_snapshot_tick = 0;
 	u32 hello_timer = 0;
@@ -22,7 +22,7 @@ class NetworkClient
 	NetworkClient(Game@ _game)
 	{
 		@game = _game;
-		interpolation_delay = float(SnapshotIntervalTicks());
+		interpolation_delay = float(SnapshotIntervalTicks()) * 2.0f + 1.0f;
 	}
 
 	void HandleCommand(u8 cmd, CBitStream@ stream)
@@ -57,7 +57,7 @@ class NetworkClient
 
 			my_netid = netid;
 			server_tick = tick;
-			interpolation_delay = float(SnapshotIntervalTicks());
+			interpolation_delay = float(SnapshotIntervalTicks()) * 2.0f + 1.0f;
 			tick_offset = float(tick) - game.GetLocalRenderTick();
 			welcomed = true;
 			ready = false;
