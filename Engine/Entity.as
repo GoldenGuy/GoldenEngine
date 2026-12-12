@@ -159,7 +159,25 @@ class Entity
 		InterpSnapshot@ a;
 		InterpSnapshot@ b;
 		if (FindInterpPair(render_tick, a, b))
+		{
+			InterpSnapshot@ last = interp_history[interp_history.size() - 1];
+			if (render_tick > float(last.tick) && interp_history.size() >= 2)
+			{
+				// The render clock has run past the newest packet. Extrapolate
+				// briefly from the last two states instead of freezing on the
+				// newest one; the next packet corrects any overshoot.
+				InterpSnapshot@ prev = interp_history[interp_history.size() - 2];
+				float span = float(last.tick - prev.tick);
+				if (span > 0.0f)
+				{
+					float ahead = render_tick - float(last.tick);
+					if (ahead > 2.0f) ahead = 2.0f;
+					Vec3f step = (last.position - prev.position) * (ahead / span);
+					return last.position + step;
+				}
+			}
 			return a.position.Lerp(b.position, InterpAlpha(render_tick, a, b));
+		}
 		if (!has_interp || curr_tick <= prev_tick) return position.Get();
 		float alpha = (render_tick - float(prev_tick)) / float(curr_tick - prev_tick);
 		return interp_from_position.Lerp(position.Get(), Clamp01(alpha));
