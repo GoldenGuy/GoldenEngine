@@ -20,34 +20,57 @@ SMesh g_cube_projectile;
 SMesh g_cube_debug;
 bool g_cube_meshes_ready = false;
 
-void BuildCubeMesh(SMesh@ mesh, SColor color)
+void BuildCubeMesh(SMesh@ mesh, float uv_tile = 1.0f)
 {
+	// 24 vertices (4 per face) so every face gets its own 0..uv_tile UVs.
+	// Shared corner vertices would make the texture stretch or wrap badly.
 	Vertex[] verts = {
-		Vertex(-0.5f, -0.5f, -0.5f, 0.0f, 0.0f, color),
-		Vertex( 0.5f, -0.5f, -0.5f, 0.0f, 0.0f, color),
-		Vertex( 0.5f,  0.5f, -0.5f, 0.0f, 0.0f, color),
-		Vertex(-0.5f,  0.5f, -0.5f, 0.0f, 0.0f, color),
-		Vertex(-0.5f, -0.5f,  0.5f, 0.0f, 0.0f, color),
-		Vertex( 0.5f, -0.5f,  0.5f, 0.0f, 0.0f, color),
-		Vertex( 0.5f,  0.5f,  0.5f, 0.0f, 0.0f, color),
-		Vertex(-0.5f,  0.5f,  0.5f, 0.0f, 0.0f, color)
+		// +Z
+		Vertex(-0.5f, -0.5f,  0.5f, 0.0f, 0.0f, SColor(0xffffffff)),
+		Vertex( 0.5f, -0.5f,  0.5f, uv_tile, 0.0f, SColor(0xffffffff)),
+		Vertex( 0.5f,  0.5f,  0.5f, uv_tile, uv_tile, SColor(0xffffffff)),
+		Vertex(-0.5f,  0.5f,  0.5f, 0.0f, uv_tile, SColor(0xffffffff)),
+		// -Z
+		Vertex( 0.5f, -0.5f, -0.5f, 0.0f, 0.0f, SColor(0xffffffff)),
+		Vertex(-0.5f, -0.5f, -0.5f, uv_tile, 0.0f, SColor(0xffffffff)),
+		Vertex(-0.5f,  0.5f, -0.5f, uv_tile, uv_tile, SColor(0xffffffff)),
+		Vertex( 0.5f,  0.5f, -0.5f, 0.0f, uv_tile, SColor(0xffffffff)),
+		// -X
+		Vertex(-0.5f, -0.5f, -0.5f, 0.0f, 0.0f, SColor(0xffffffff)),
+		Vertex(-0.5f, -0.5f,  0.5f, uv_tile, 0.0f, SColor(0xffffffff)),
+		Vertex(-0.5f,  0.5f,  0.5f, uv_tile, uv_tile, SColor(0xffffffff)),
+		Vertex(-0.5f,  0.5f, -0.5f, 0.0f, uv_tile, SColor(0xffffffff)),
+		// +X
+		Vertex( 0.5f, -0.5f,  0.5f, 0.0f, 0.0f, SColor(0xffffffff)),
+		Vertex( 0.5f, -0.5f, -0.5f, uv_tile, 0.0f, SColor(0xffffffff)),
+		Vertex( 0.5f,  0.5f, -0.5f, uv_tile, uv_tile, SColor(0xffffffff)),
+		Vertex( 0.5f,  0.5f,  0.5f, 0.0f, uv_tile, SColor(0xffffffff)),
+		// +Y
+		Vertex(-0.5f,  0.5f,  0.5f, 0.0f, 0.0f, SColor(0xffffffff)),
+		Vertex( 0.5f,  0.5f,  0.5f, uv_tile, 0.0f, SColor(0xffffffff)),
+		Vertex( 0.5f,  0.5f, -0.5f, uv_tile, uv_tile, SColor(0xffffffff)),
+		Vertex(-0.5f,  0.5f, -0.5f, 0.0f, uv_tile, SColor(0xffffffff)),
+		// -Y
+		Vertex(-0.5f, -0.5f, -0.5f, 0.0f, 0.0f, SColor(0xffffffff)),
+		Vertex( 0.5f, -0.5f, -0.5f, uv_tile, 0.0f, SColor(0xffffffff)),
+		Vertex( 0.5f, -0.5f,  0.5f, uv_tile, uv_tile, SColor(0xffffffff)),
+		Vertex(-0.5f, -0.5f,  0.5f, 0.0f, uv_tile, SColor(0xffffffff))
 	};
 
-	// Same face layout the immediate-mode cube used. Culling stays off
-	// because the faces share corners and are not all wound identically.
 	uint16[] indices = {
 		0, 1, 2, 0, 2, 3,
-		4, 6, 5, 4, 7, 6,
-		0, 4, 5, 0, 5, 1,
-		3, 2, 6, 3, 6, 7,
-		0, 3, 7, 0, 7, 4,
-		1, 5, 6, 1, 6, 2
+		4, 5, 6, 4, 6, 7,
+		8, 9, 10, 8, 10, 11,
+		12, 13, 14, 12, 14, 15,
+		16, 17, 18, 16, 18, 19,
+		20, 21, 22, 20, 22, 23
 	};
 
 	SMaterial material;
 	material.DisableAllFlags();
-	material.AddTexture("pixel.png", 0);
+	material.AddTexture("default.png", 0);
 	material.SetFlag(SMaterial::COLOR_MASK, true);
+	material.SetFlag(SMaterial::TEXTURE_WRAP, false);
 	material.SetFlag(SMaterial::ZBUFFER, true);
 	material.SetFlag(SMaterial::ZWRITE_ENABLE, true);
 	material.SetFlag(SMaterial::BACK_FACE_CULLING, false);
@@ -104,9 +127,9 @@ void EnsureCubeMeshes()
 	if (g_cube_meshes_ready) return;
 	g_cube_meshes_ready = true;
 
-	BuildCubeMesh(g_cube_prop, SColor(0xffffd24a));
-	BuildCubeMesh(g_cube_ground, SColor(0xff305030));
-	BuildCubeMesh(g_cube_projectile, SColor(0xffff8020));
+	BuildCubeMesh(g_cube_prop, 1.0f);
+	BuildCubeMesh(g_cube_ground, 100.0f);
+	BuildCubeMesh(g_cube_projectile, 1.0f);
 	BuildDebugCubeMesh(g_cube_debug);
 }
 
