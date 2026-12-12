@@ -1,16 +1,13 @@
 
 class Camera
 {
-    //Scene@ scene;
-    
     Vec3f position;
     Quaternion angle;
 
-    Camera()//Scene@ _scene)
+    Camera()
     {
-        //@scene = @_scene;
         position = Vec3f();
-        angle = Quaternion();//Vec3f(0, 0, 0), 1);
+        angle = Quaternion();
     }
 
     float[] getViewMatrix()
