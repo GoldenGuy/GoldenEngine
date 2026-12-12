@@ -1,175 +1,168 @@
 
-//const u8 GOLDENGINE_CMD = 69; // : )
+// Thin facade that owns the server/client objects and routes KAG commands.
+// There is no NeworkClient on localhost: one context is both sides.
 
-/*namespace NetCommands
+class Network
 {
-	shared enum cmds
-	{
-		// server commands
-		s_send_game = 64,
-		s_send_game_update,
+	Game@ game;
+	NetworkServer@ server;
+	NetworkClient@ client;
+	bool attached = false;
+	uint schema = 0;
 
-		// client commands
-		c_request_game,
+	void Attach(Game@ _game)
+	{
+		@game = _game;
+		@server = null;
+		@client = null;
+
+		CRules@ rules = getRules();
+		net_cmds.Register(rules);
+
+		if (isServer())
+			@server = NetworkServer(game);
+		else if (isClient())
+			@client = NetworkClient(game);
+
+		schema = game.registry.GlobalSchemaHash();
+		attached = true;
+
+		Print("[GE] role=" + RoleName()
+			+ " server=" + (isServer() ? 1 : 0)
+			+ " client=" + (isClient() ? 1 : 0)
+			+ " schema=" + schema
+			+ " entity_types=" + game.registry.infos.size(), PrintColor::GRN);
 	}
-}*/
 
-uint16[] new_players;
+	void PreTick() {}
 
-void onCommand( CRules@ this, u8 cmd, CBitStream@ params )
-{
-	/*if(isServer())
+	void PostTick()
 	{
-		switch(cmd)
+		if (client !is null) client.PostTick();
+		if (server !is null) server.PostTick();
+	}
+
+	void HandleCommand(u8 cmd, CBitStream@ stream)
+	{
+		if (!attached || stream is null) return;
+
+		if (server !is null && isServer())
 		{
-			case NetCommands::c_request_game:
+			if (cmd == net_cmds.hello || cmd == net_cmds.ack || cmd == net_cmds.input || cmd == net_cmds.snapshot_ack)
 			{
-				uint16 netid = params.read_u16();
-				//getPlayerByNetworkId(netid);
-				new_players.push_back(netid);
+				server.HandleCommand(cmd, stream);
 				return;
 			}
-			break;
+		}
+
+		if (client !is null && isClient())
+		{
+			if (cmd == net_cmds.welcome
+				|| cmd == net_cmds.baseline
+				|| cmd == net_cmds.baseline_done
+				|| cmd == net_cmds.snapshot
+				|| cmd == net_cmds.input_state
+				|| cmd == net_cmds.reject)
+			{
+				client.HandleCommand(cmd, stream);
+				return;
+			}
 		}
 	}
 
-	if(isClient())
+	void OnPlayerJoin(CPlayer@ player)
 	{
-		switch(cmd)
+		if (server !is null && isServer())
+			server.OnPlayerJoin(player);
+	}
+
+	void OnPlayerLeave(CPlayer@ player)
+	{
+		if (server !is null && isServer())
+			server.OnPlayerLeave(player);
+	}
+
+	bool GetInput(u16 netid, InputState& result)
+	{
+		if (!isServer()) return false;
+
+		if (isClient() && game !is null)
 		{
-			case NetCommands::s_send_game:
+			CPlayer@ local = getLocalPlayer();
+			if (local !is null && local.getNetworkID() == netid)
 			{
-				game.CreateGame(params);
-				Print("Game created", PrintColor::GRN);
-				game_created = true;
-				return;
+				result = game.local_input;
+				return game.has_local_input;
 			}
-			break;
-
-			case NetCommands::s_send_game_update:
-			{
-				
-				if(!game_created)
-					return;
-				game.ReadUpdate(params);
-				return;
-			}
-			break;
 		}
-	}*/
-	
-	game.ProcessCommand(cmd, params);
+
+		if (server !is null)
+			return server.GetInput(netid, result);
+
+		return false;
+	}
+
+	float GetRenderTick()
+	{
+		if (client !is null)
+			return client.GetRenderTick();
+		if (game !is null)
+			return game.GetLocalRenderTick();
+		return 0.0f;
+	}
+
+	float GetServerTick()
+	{
+		if (client !is null) return float(client.GetServerTick());
+		if (game !is null) return float(game.entities.GetTick());
+		return 0.0f;
+	}
+
+	bool IsClientOnly()
+	{
+		return client !is null;
+	}
+
+	bool IsReady()
+	{
+		if (client !is null) return client.IsReady();
+		return game !is null;
+	}
+
+	u16 GetLocalNetid()
+	{
+		if (client !is null) return client.GetMyNetid();
+		CPlayer@ local = getLocalPlayer();
+		if (local !is null) return local.getNetworkID();
+		return GE_NULL_ID;
+	}
+};
+
+Network@ g_network;
+
+Network@ GetNetwork()
+{
+	if (g_network is null) @g_network = Network();
+	return g_network;
 }
 
-void onNewPlayerJoin(CRules@ this, CPlayer@ player) // add player entity
+void NetworkAttach(Game@ game)
 {
-	if(isServer())
-	{
-		game.PlayerJoin(player);
-	}
+	GetNetwork().Attach(game);
 }
 
-void onPlayerLeave(CRules@ this, CPlayer@ player) // remove player entity
+void onCommand(CRules@ this, u8 cmd, CBitStream@ params)
 {
-	if(isServer())
-	{
-		game.PlayerLeave(player);
-	}
+	Network@ network = GetNetwork();
+	network.HandleCommand(cmd, params);
 }
 
-class NetVar
+void onNewPlayerJoin(CRules@ this, CPlayer@ player)
 {
-	private uint edited_gametime;
-	void Edited() { edited_gametime = getGameTime(); }
-
-	void Write(CBitStream@ stream) { Print("NetVar WriteCreate not implemented", PrintColor::RED); }
-	void Read(CBitStream@ stream) { Print("NetVar ReadCreate not implemented", PrintColor::RED); }
-	
-	bool should_write(CBitStream@ stream)
-	{
-		bool write = getGameTime() == edited_gametime;
-		stream.write_bool(write);
-		return write;
-	}
-
-	bool should_read(CBitStream@ stream)
-	{
-		bool read = stream.read_bool();
-		return read;
-	}
-
-	void WriteDelta(CBitStream@ stream)
-	{
-		if(should_write(stream))
-			Write(stream);
-	}
-
-	void ReadDelta(CBitStream@ stream)
-	{
-		if(should_read(stream))
-			Read(stream);
-	}
+	GetNetwork().OnPlayerJoin(player);
 }
 
-class net_bool : NetVar
+void onPlayerLeave(CRules@ this, CPlayer@ player)
 {
-	bool v;
-
-	void opAssign(bool _value)
-	{
-		v = _value;
-		Edited();
-	}
-
-	void Write(CBitStream@ stream)
-	{
-		stream.write_bool(v);
-	}
-
-	void Read(CBitStream@ stream)
-	{
-		v = stream.read_bool();
-	}
-}
-
-class net_u32 : NetVar
-{
-	u32 v;
-
-	void opAssign(u32 _value)
-	{
-		v = _value;
-		Edited();
-	}
-
-	void Write(CBitStream@ stream)
-	{
-		stream.write_u32(v);
-	}
-
-	void Read(CBitStream@ stream)
-	{
-		v = stream.read_u32();
-	}
-}
-
-class net_string : NetVar
-{
-	string v;
-
-	void opAssign(string _value)
-	{
-		v = _value;
-		Edited();
-	}
-
-	void Write(CBitStream@ stream)
-	{
-		stream.write_string(v);
-	}
-
-	void Read(CBitStream@ stream)
-	{
-		v = stream.read_string();
-	}
+	GetNetwork().OnPlayerLeave(player);
 }

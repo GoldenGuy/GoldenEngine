@@ -1,0 +1,12 @@
+
+// Static world prop used to verify baselines, snapping and interpolation.
+
+class PropEntity : Entity
+{
+	PropEntity() {}
+
+	void Render(float render_tick)
+	{
+		DrawCube(GetRenderPosition(render_tick), Vec3f(2.0f, 2.0f, 2.0f), GetRenderRotation(render_tick).y);
+	}
+}

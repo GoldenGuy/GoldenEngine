@@ -34,9 +34,9 @@ class Transform
         rot_changed = true;
     }
 
-    void SetScale(Vec3f scale)
+    void SetScale(Vec3f value)
     {
-        scale = scale;
+        scale = value;
         scale_changed = true;
     }
 
