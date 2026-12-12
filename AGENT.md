@@ -1,0 +1,505 @@
+# AGENT.md — GoldenEngine
+
+This file is for AI coding agents working on **GoldenEngine**, a total-conversion
+mod for *King Arthur's Gold* (KAG, build 4762). The mod is an AngelScript game
+framework, not a KAG gamemode. Vanilla KAG content, maps, blobs, HUD and gameplay
+are deliberately disabled.
+
+Read this before changing code. It records the architecture, the KAG platform
+rules that are easy to get wrong, and how to run and verify the mod.
+
+---
+
+## 1. Project layout
+
+```
+GoldenEngine/
+  Internal/          KAG bootstrap + CRules.cfg. Loads Engine/Engine.as first.
+                     Treat as the "operating system" layer; change only when
+                     KAG bootstrap behavior really needs changing.
+  Engine/            Reusable framework: maths, entities, networking, physics,
+                     rendering, camera, debug helpers.
+  Game/              The concrete game. Main.as is the entry point.
+    Main.as          DemoGame, input, HUD, demo scene.
+    Entities/        PlayerEntity, PropEntity, SpinnerEntity, ProjectileEntity.
+  Python/            OUTSIDE this repo, at <KAG>/Python. Launchers.
+  screen.png         Debug screenshot; ignored by git.
+```
+
+Important: **the KAG install directory and the mod directory are different**.
+Python launchers and KAG logs live in the KAG install, not in this repo.
+
+```
+<KAG> = D:\SteamLibrary\steamapps\common\King Arthur's Gold
+<MOD> = <KAG>\Mods\GoldenEngine
+```
+
+`Internal/CRules.cfg` points KAG's `scripts` at `Engine.as`. `Internal/Default`
+contains startup helpers (`DefaultStart.as`, `AutoRebuild.as`, loaders). The mod
+does not use the KAG map or vanilla rules.
+
+The API reference is the KAG Manual:
+
+```
+<KAG>\Manual
+```
+
+There is no online documentation for most KAG AngelScript classes; the Manual's
+function/class names are the source of truth. Use it instead of guessing.
+
+---
+
+## 2. Build, run, verify
+
+There is no compiler step you invoke directly: KAG compiles the scripts when it
+starts. A "build" means launching a KAG process and reading its log/window.
+
+### Launch helpers
+
+Use the Python helpers in `<KAG>\Python`:
+
+```powershell
+# Dedicated server
+python "$KAG\Python\run_server.py" --kill
+
+# Localhost: server and client in ONE KAG process/context
+python "$KAG\Python\run_localhost.py" --kill
+
+# Remote client; Steam must be running and logged in
+python "$KAG\Python\run_client.py" 127.0.0.1:50301 --kill
+```
+
+Useful flags:
+
+- `--no-follow` — start and return immediately; prints the log path.
+- `--no-console` — do not create the separate KAG console window.
+- `--kill` — kill existing `KAG.exe` processes first. This kills **all** KAG
+  instances, including a server you wanted to keep.
+- `--password` — only for `run_client.py`.
+
+Default server port is `50301`.
+
+### Reading results
+
+KAG writes logs to:
+
+```
+<KAG>\Logs\console-*.txt
+```
+
+Latest log:
+
+```powershell
+$log = Get-ChildItem "$KAG\Logs\console-*.txt" |
+    Sort-Object LastWriteTime -Descending | Select-Object -First 1
+Get-Content $log.FullName -Tail 80
+```
+
+Healthy server/localhost prints:
+
+```text
+[GE] EntityManager.Attach factory=ok
+[GE] Game.Init factory=ok
+[GE] role=server server=1 client=0 schema=... entity_types=...
+[GE] server ready, schema=...
+```
+
+Remote client also prints:
+
+```text
+[GE] welcomed by server, netid=... entities=... schema=...
+```
+
+Startup is slow (often 20–25 seconds; large KAG data load). A zero-byte log or
+black window at 10 seconds does **not** mean a script failure. Wait and capture
+the window before concluding anything.
+
+Other practical notes:
+
+- Do not maximize the KAG window. Capture only the KAG window rect, not the
+  whole desktop.
+- `run_client.py` cannot log in to Steam from the command line. If Steam is not
+  signed in, KAG sits at the login menu and never loads the mod.
+- Do not leave `KAG.exe` running after a test. Check:
+
+```powershell
+Get-Process KAG -ErrorAction SilentlyContinue
+Get-Process KAG -ErrorAction SilentlyContinue | Stop-Process -Force
+```
+
+### Verification checklist
+
+1. **Compile**: run `run_server.py --no-follow`, wait ~7 s, tail the log. Look
+   for `[GE] ... ready` and no AngelScript error at the top of the log.
+2. **Localhost**: run `run_localhost.py --no-follow`, wait ~22–25 s, capture the
+   KAG window. Verify the HUD tick increments and the demo scene renders.
+3. **Remote**: start the dedicated server, then `run_client.py`. Confirm
+   `welcomed by server`; move, jump, fire; check both windows.
+4. **Prediction**: on a remote client, local movement should respond
+   immediately; other players should interpolate. Localhost does not exercise
+   prediction because it is authoritative in the same context.
+5. **Cleanup**: kill all KAG processes.
+
+When reporting a test, say what was actually observed. Localhost success does not
+prove the remote-client path.
+
+---
+
+## 3. Engine architecture
+
+### 3.1 Entry and lifecycle
+
+`Engine/Engine.as` is loaded first. It owns only engine lifetime:
+
+```angelscript
+#include "Maths/Maths.as"
+#include "Physics.as"
+#include "Debug.as"
+#include "RenderUtil.as"
+
+#include "NetProtocol.as"
+#include "NetCommon.as"
+#include "NetField.as"
+
+#include "Entity.as"
+#include "Camera.as"
+#include "Game.as"
+
+#include "NetServer.as"
+#include "NetClient.as"
+#include "Networking.as"
+
+#include "Main.as" // game-specific
+```
+
+Include order matters: types must exist before use. Includes resolve by
+**basename** across mod folders, so avoid duplicate filenames such as two
+`Main.as` or two `Entity.as` files.
+
+Lifecycle:
+
+- `onInit`: store the render script id; call `onReload`; on servers, create a
+  dummy blob (`server_CreateBlob("blob")`) to avoid KAG's "Connecting..." overlay.
+- `onReload`: `StartGame()`, `game.Init()`, `NetworkAttach(game)`, register the
+  render callback on clients.
+- `onTick`: `game.Tick()`, then `GetNetwork().PostTick()`.
+- `Render(id)`: `game.Render(GetNetwork().GetRenderTick())`.
+- `ShowTeamMenu` is deliberately empty; do not re-enable vanilla UI.
+
+KAG runs `onTick` at a **fixed 30 Hz**. Rendering runs independently. Never
+integrate gameplay with wall-clock delta time. Simulation advances one fixed
+step per tick; rendering interpolates with the render tick.
+
+### 3.2 Game layer
+
+`Engine/Game.as` defines `Game : EntityFactory`, the base class a concrete game
+derives from. `Game/Main.as` defines `DemoGame : Game` and the `StartGame()`
+factory.
+
+Overridable parts:
+
+```angelscript
+void RegisterEntities(EntityRegistry@ registry)
+void OnInit()
+void UpdateLocalInput()
+void PredictLocalPlayer()          // remote client only
+bool GetPlayerState(...)           // server, for input-state packets
+void OnLocalState(...)             // remote client correction
+void OnClientReset()               // welcome/resync
+void ResetPlayerInput(u16 netid)   // server resync
+void TickClient()
+void TickServer()                  // default: entities.Tick()
+void OnPlayerJoinServer(CPlayer@)
+void OnPlayerLeaveServer(CPlayer@)
+void Render(float render_tick)
+Entity@ Create(u16 type)           // entity factory
+```
+
+`Game::Tick()` order is intentional:
+
+```text
+tick_counter++
+if client: sample local input
+           if not server: assign seq, PredictLocalPlayer()
+if server: entities.BeginServerTick(); TickServer()
+if client: TickClient()
+```
+
+Localhost is `isServer() && isClient()`, so it is authoritative and does **not**
+run prediction. `GetLocalRenderTick()` is `tick_counter - 1 + InterpFactor()`.
+
+### 3.3 Entity system
+
+`Engine/Entity.as` contains:
+
+- `Entity` — base class with `id`, `type`, `owner_netid`, `dead`, `remote`,
+  `predicted`, and `NetField` fields for `position`, `rotation` (Euler Vec3f),
+  `scale`, `display_name`, `created_tick`.
+- Typed `NetField` classes (`NetU8`, `NetU16`, `NetU32`, `NetF32`, `NetBool`,
+  `NetString`, `NetVec3`) and `EntityField` metadata.
+- `EntityRegistry` — registers type id, name and schema hash.
+- `EntityManager` — 60,000-slot id table, factory creation, snapshot/baseline
+  read/write, interpolation.
+
+Entities are network-synchronized only if their fields are registered with
+`AddField(...)`. The registry schema hash is sent during the handshake; server
+and client must agree. Entities such as the demo props and spinner are static
+world objects created on the server; clients receive them in the baseline.
+
+IDs are `u16`; `GE_NULL_ID == 0xFFFF`. `EntityManager` exposes `Create`, `Add`,
+`Remove`, `Get`, `Exists`, `Reset`, `BeginServerTick`, `Tick`, `Render`,
+`ReadBaseline`, `ReadSnapshot`, `SendSnapshot`.
+
+Rules:
+
+- Do not mutate entity state in `Render`; render only reads interpolated state.
+- `TickServer` is authoritative simulation.
+- Client entities are replicas; except for the locally predicted player, do not
+  simulate gameplay on them.
+- Adding/removing fields changes the schema hash; both sides must run the same
+  code. Bump `GE_PROTOCOL_VERSION` in `NetProtocol.as` for wire-incompatible
+  changes.
+
+### 3.4 Networking
+
+`Engine/Networking.as` is a thin facade. `Network` owns:
+
+- `NetworkServer server` — authoritative side.
+- `NetworkClient client` — remote client only.
+
+On localhost there is **no** `NetworkClient`: one script context is both server
+and client, the local player is simulated directly. `Network::Attach` uses
+`if (isServer()) ... else if (isClient()) ...`.
+
+Protocol constants and command ids are in `Engine/NetProtocol.as`:
+
+- `GE_PROTOCOL_VERSION = 3`
+- `GE_SNAPSHOT_HZ = 30`
+- commands registered through `CRules::addCommandID` with `ge_*` names
+- `GE_MAX_PACKET_BITS`, baseline/snapshot chunk sizes
+
+Flow:
+
+```text
+client hello
+server welcome (schema, protocol, tick, netid, entity count)
+client ack
+server baseline chunks
+server baseline_done
+client snapshot_ack
+server snapshots (30 Hz, while baseline is acked)
+client input packets (seq + InputState)
+server input_state packets (authoritative seq/position/velocity)
+```
+
+Command dispatch is directional. Client→server uses
+`getRules().SendCommand(id, stream)`. Server→client uses
+`getRules().SendCommand(id, stream, player)` or `SendCommand(id, stream, true)`
+for all. Do not assume a command executes in the sender's own context.
+
+Remote-client prediction:
+
+- Client samples `local_input`, assigns `local_input.seq`, calls
+  `PredictLocalPlayer()`.
+- Inputs are stored in game history.
+- Server echoes authoritative state with the last processed seq.
+- Client drops acknowledged history and replays pending inputs from the
+  authoritative state.
+- On welcome/resync, `OnClientReset()` clears history.
+
+The local player's entity must be excluded from client snapshot writes; the
+client owns its predicted transform. Do not reintroduce the old bug where every
+owned entity was skipped.
+
+### 3.5 Physics
+
+`Engine/Physics.as` is intentionally minimal: gravity plus axis-aligned boxes.
+
+- `PhysicsWorld::AddBox(AABB)`
+- `PointBlocked(Vec3f)` — cheap projectile/hitscan test
+- `MoveActor(position, velocity, half_extents, dt)` — vertical then horizontal
+  resolution, returns position/velocity/grounded
+
+The demo game adds the same static boxes on both sides in `DemoGame::OnInit` so
+client prediction collides with the same world. `PlayerEntity` and
+`ProjectileEntity` are the users of this API.
+
+This is not a general 3D physics engine: no rotation, no broadphase, no swept
+collision, no dynamic-dynamic contacts. Treat it as a starting point, not a
+finished physics engine.
+
+### 3.6 Rendering
+
+`Engine/RenderUtil.as` owns cached `SMesh` unit cubes and the draw helper.
+
+```angelscript
+DrawCube(uint style, Vec3f center, Vec3f size,
+         float yaw = 0.0f, SColor color = SColor(0xffffffff));
+```
+
+Styles:
+
+- `CUBE_PROP` — `default.png`, uv tile 1
+- `CUBE_GROUND` — `default.png`, uv tile 100
+- `CUBE_PROJECTILE` — `default.png`, uv tile 1
+- `CUBE_DEBUG` — `pixel.png` (debug wireframe helpers)
+
+Current material recipe (verified working):
+
+```angelscript
+material.SetFlag(SMaterial::COLOR_MASK, true);
+material.SetAmbientColour(color);
+material.SetDiffuseColor(color);
+material.SetEmissiveColor(color);
+material.SetFlag(SMaterial::LIGHTING, true);
+material.SetFlag(SMaterial::TEXTURE_WRAP, false);
+material.SetFlag(SMaterial::USE_MIP_MAPS, true);
+```
+
+Consequences:
+
+- **Coloring is material-based**, not vertex-color-based. Vertices stay white
+  and textured; `DrawCube` sets the shared mesh material color per draw. This is
+  what allows one cached mesh to be drawn in different colors.
+- `SetDiffuseColor` alone does not tint here. `LIGHTING` + `SetEmissiveColor`
+  is the working path.
+- Mipmaps are on. Bilinear filtering is intentionally **off**; the user prefers
+  the pixelated look. Do not turn it back on without being asked.
+- The ground is a 400×400 cube at y = -0.5 with `uv_tile = 100`.
+
+Matrix rule (important KAG API behavior):
+
+```angelscript
+Matrix::MakeIdentity(model);
+Matrix::MakeIdentity(scale);
+Matrix::SetScale(scale, sx, sy, sz);
+Matrix::MakeIdentity(rotation);
+Matrix::SetRotationDegrees(rotation, rx, ry, rz);
+Matrix::Multiply(scale, rotation, model); // NOT SetScale then SetRotation
+Matrix::SetTranslation(model, x, y, z);
+```
+
+`SetScale` and `SetRotationDegrees` each reset the matrix; they cannot both be
+applied directly to the same matrix. Build separate matrices and multiply.
+
+### 3.7 Camera and controls
+
+`Engine/Camera.as` stores position and Euler angles, and builds the view matrix.
+`DemoGame` does first-person mouse look.
+
+KAG notes:
+
+- Do not call `getControls().setCameraLock(true)` for FPS look; it fights the
+  engine camera. Leave camera lock off and drive our own camera.
+- Re-centering the Windows cursor each render frame and reading relative mouse
+  movement works, but it requires focus and cannot warp outside an unfocused
+  window. Clear held input when focus is lost.
+- `getInterpolationFactor()` is available and is used for render interpolation.
+
+---
+
+## 4. KAG/AngelScript gotchas
+
+These have all caused real bugs in this repo.
+
+1. **Localhost is one context.**
+   `isServer() == true` and `isClient() == true`, and there is one set of globals.
+   There is no second "server context" and no `NetworkClient` on localhost.
+   `getLocalPlayer()` is valid and authoritative there.
+
+2. **Fixed 30 Hz tick, no delta time.**
+   Do not add `float dt` parameters to tick logic or use
+   `getRenderExactDeltaTime()` for gameplay. Use a fixed step:
+   `1.0f / float(getTicksASecond())`, or the game tick counter. Render uses the
+   render tick/interpolation factor only.
+
+3. **Matrix setters reset.**
+   See the matrix rule above.
+
+4. **Material color needs lighting + emissive.**
+   See the material recipe above.
+
+5. **Command routing is directional.**
+   Server and client command ids come from `CRules::addCommandID`. Register names
+   in the same order on both sides. Use the returned ids, not hard-coded bytes.
+
+6. **`CBitStream` has no raw bit read/write.**
+   It has `write_u8/u16/u32/f32/bool/string/Vec2f`, `saferead_*`, and
+   `writeBitStream`. `overwrite_at_bit_u8/u16` takes a **bit** index, not a byte
+   index. Use `getBitsUsed`, `getBytesUsed`, `ResetBitIndex`, `SetBitIndex`.
+
+7. **Rotation is Euler.**
+   `Transform.rotation` is `Vec3f`, not `Quaternion`. Use Euler Y for yaw.
+   `Quaternion` exists and has `toEuler(Vec3f&out)` / `getMatrix()` if needed.
+
+8. **KAG arrays/strings.**
+   Use KAG Manual APIs (`size()`, `push_back`, `resize`, `getHash`, etc.). Do not
+   assume C++ standard-library behavior.
+
+9. **`Render::addScript`/`RemoveScript`.**
+   Register only on clients, store the returned id in a rules variable, and
+   remove the old id on reload. Never register twice per reload.
+
+10. **No vanilla content.**
+    Do not load KAG maps, spawn KAG blobs/objects, or enable vanilla HUD/menus.
+    The dummy blob in `onInit` exists only to avoid a KAG overlay; it is not
+    gameplay.
+
+11. **Logs can lie early.**
+    A zero-byte log, black window, or missing `[GE]` before ~20 s usually means
+    KAG is still loading, not that the mod failed.
+
+12. **Do not leave test processes behind.**
+    The user tests manually. Kill KAG after automated verification.
+
+---
+
+## 5. Working conventions
+
+- **Read the Manual before inventing an API.** Guessing KAG functions wastes
+  cycles; the Manual is local and authoritative.
+- **Keep `Internal/` untouched** unless the change is specifically about KAG
+  bootstrap/startup. It is the fragile compatibility layer.
+- **Prefer engine changes over game changes.** This repo is a framework. Do not
+  add gameplay, content, or demo features unless the user asks.
+- **Keep public APIs stable.** If an entity/network schema changes, both sides
+  must change together; bump the protocol version for wire changes.
+- **Use `Print(..., PrintColor::...)` with `[GE]` prefix** for operational
+  messages. Avoid per-frame spam.
+- **Commit in focused steps.** Check `git status` and `git diff` first. Current
+  branch: `thanks-ai`. Do not commit `screen.png` or logs.
+- **Run the server-compile test after script changes**, then localhost, then
+  remote if the change is network-related. Report exactly what was verified.
+- **Do not claim multiplayer works from a localhost test.** Localhost bypasses
+  the client path by design.
+- **Keep notes current.** If you change architecture, update this file.
+
+---
+
+## 6. Current state
+
+Working and user-verified:
+
+- localhost game loop, first-person camera and input
+- dedicated server + 1–2 remote clients
+- entity baseline/snapshot replication
+- remote-client movement prediction/reconciliation
+- projectile replication
+- simple AABB physics, jumping, standing on props
+- textured, material-colored cached `SMesh` cubes
+- no vanilla map/HUD/gameplay
+
+Known limitations / likely next work:
+
+- Projectile hits are point tests; fast projectiles can tunnel. Use swept tests
+  or segmented checks before expanding weapons.
+- Physics has no broadphase, no rotated boxes, no dynamic-dynamic contacts.
+- World generation is `Game/World.as` only; no streaming or world networking.
+- Networking uses KAG commands; packet size and command reliability are bounded
+  by KAG.
+- Dedicated-server deployment and reconnection/resync edge cases are lightly
+  tested.
+- No game modes, scoring, spawning, inventory, audio, or UI beyond a tiny HUD.
+
+When in doubt, make the smallest change that proves or fixes one behavior, run
+the relevant server/localhost/remote check, and leave the repo clean.
