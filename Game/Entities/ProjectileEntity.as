@@ -26,6 +26,6 @@ class ProjectileEntity : Entity
 	void Render(float render_tick)
 	{
 		DrawCube(CUBE_PROJECTILE, GetRenderPosition(render_tick),
-			Vec3f(0.18f, 0.18f, 0.18f));
+			Vec3f(0.18f, 0.18f, 0.18f), 0.0f, SColor(0xffff8020));
 	}
 }

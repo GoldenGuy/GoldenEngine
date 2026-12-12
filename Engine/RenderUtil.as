@@ -20,7 +20,7 @@ SMesh g_cube_projectile;
 SMesh g_cube_debug;
 bool g_cube_meshes_ready = false;
 
-void BuildCubeMesh(SMesh@ mesh, float uv_tile = 1.0f)
+void BuildCubeMesh(SMesh@ mesh, float uv_tile = 1.0f, SColor color = SColor(0xffffffff))
 {
 	// 24 vertices (4 per face) so every face gets its own 0..uv_tile UVs.
 	// Shared corner vertices would make the texture stretch or wrap badly.
@@ -70,13 +70,15 @@ void BuildCubeMesh(SMesh@ mesh, float uv_tile = 1.0f)
 	material.DisableAllFlags();
 	material.AddTexture("default.png", 0);
 	material.SetFlag(SMaterial::COLOR_MASK, true);
+	material.SetAmbientColour(SColor(0xffffffff));
+	material.SetDiffuseColor(color);
+	material.SetEmissiveColor(color);
+	material.SetFlag(SMaterial::LIGHTING, true);
 	material.SetFlag(SMaterial::TEXTURE_WRAP, false);
-	material.SetFlag(SMaterial::BILINEAR_FILTER, true);
 	material.SetFlag(SMaterial::USE_MIP_MAPS, true);
 	material.SetFlag(SMaterial::ZBUFFER, true);
 	material.SetFlag(SMaterial::ZWRITE_ENABLE, true);
 	material.SetFlag(SMaterial::BACK_FACE_CULLING, false);
-	material.SetFlag(SMaterial::LIGHTING, false);
 	material.SetFlag(SMaterial::FOG_ENABLE, false);
 	material.SetMaterialType(SMaterial::SOLID);
 
@@ -129,9 +131,9 @@ void EnsureCubeMeshes()
 	if (g_cube_meshes_ready) return;
 	g_cube_meshes_ready = true;
 
-	BuildCubeMesh(g_cube_prop, 1.0f);
-	BuildCubeMesh(g_cube_ground, 100.0f);
-	BuildCubeMesh(g_cube_projectile, 1.0f);
+	BuildCubeMesh(g_cube_prop, 1.0f, SColor(0xffffd24a));
+	BuildCubeMesh(g_cube_ground, 100.0f, SColor(0xff305030));
+	BuildCubeMesh(g_cube_projectile, 1.0f, SColor(0xffff8020));
 	BuildDebugCubeMesh(g_cube_debug);
 }
 
@@ -144,10 +146,17 @@ SMesh@ GetCubeMesh(CubeStyle style)
 	return @g_cube_prop;
 }
 
-void DrawCube(CubeStyle style, Vec3f center, Vec3f size, float yaw_deg = 0.0f)
+void DrawCube(CubeStyle style, Vec3f center, Vec3f size, float yaw_deg = 0.0f,
+	SColor color = SColor(0xffffffff))
 {
 	SMesh@ mesh = GetCubeMesh(style);
 	if (mesh is null) return;
+
+	// The texture is modulated by the material's emissive color, so callers
+	// can recolor a model without touching its vertices.
+	SMaterial@ material = mesh.GetMaterial();
+	if (material !is null)
+		material.SetEmissiveColor(color);
 
 	// KAG's SetScale and SetRotationDegrees each overwrite the whole matrix,
 	// so build them separately and combine them before translating.
