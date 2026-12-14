@@ -214,8 +214,11 @@ void RegisterEntities(EntityRegistry@ registry)
 void OnInit()
 void UpdateLocalInput()
 void PredictLocalPlayer()          // remote client only
-bool GetPlayerState(...)           // server, for input-state packets
-void OnLocalState(...)             // remote client correction
+bool GetPlayerState(u16 netid, u32 &out seq, Vec3f &out position,
+    float &out vel_y, bool &out grounded, u16 &out health, bool &out alive,
+    u16 &out kills, u16 &out deaths)   // server, input-state packets
+void OnLocalState(u32 seq, Vec3f position, float vel_y, bool grounded,
+    u16 health, bool alive, u16 kills, u16 deaths) // remote client correction
 void OnClientReset()               // welcome/resync
 void ResetPlayerInput(u16 netid)   // server resync
 void TickClient()
@@ -288,7 +291,7 @@ and client, the local player is simulated directly. `Network::Attach` uses
 
 Protocol constants and command ids are in `Engine/NetProtocol.as`:
 
-- `GE_PROTOCOL_VERSION = 4`
+- `GE_PROTOCOL_VERSION = 6`
 - `GE_SNAPSHOT_HZ = 30`
 - commands registered through `CRules::addCommandID` with `ge_*` names
 - `GE_MAX_PACKET_BITS`, baseline/snapshot chunk sizes
@@ -304,7 +307,7 @@ server baseline_done
 client snapshot_ack
 server snapshots (30 Hz, while baseline is acked)
 client input packets (seq + InputState)
-server input_state packets (authoritative seq/position/velocity)
+server input_state packets (authoritative seq/position/velocity/health/alive/kills/deaths)
 ```
 
 Command dispatch is directional. Client→server uses
@@ -328,21 +331,46 @@ owned entity was skipped.
 
 ### 3.5 Physics
 
-`Engine/Physics.as` is intentionally minimal: gravity plus axis-aligned boxes.
+`Engine/Physics.as` is a fixed-step 3D AABB physics core shared by gameplay,
+prediction and tooling.
 
-- `PhysicsWorld::AddBox(AABB)`
-- `PointBlocked(Vec3f)` — cheap projectile/hitscan test
-- `MoveActor(position, velocity, half_extents, dt)` — vertical then horizontal
-  resolution, returns position/velocity/grounded
+Types and layers:
 
-The demo game adds the same static boxes on both sides through
-`DemoWorld::AddDemoPhysics()` so client prediction collides with the same world.
-`PlayerEntity` and
-`ProjectileEntity` are the users of this API.
+- `PhysicsBox` — static box with a `layer` bit flag and stable `id`.
+- `PhysicsHit` — `hit`, `t`, `distance`, `point`, `normal`, `box_id`.
+- `PhysicsBody` — optional dynamic AABB body (`position`, `velocity`,
+  `half_extents`, `gravity_scale`, `layer`, `mask`, `dynamic`, `active`,
+  `grounded`).
+- `PHYS_LAYER_WORLD = 1`, `PHYS_LAYER_ACTOR = 2`, `PHYS_LAYER_TRIGGER = 4`,
+  `PHYS_LAYER_ALL = 0xFFFF`.
 
-This is not a general 3D physics engine: no rotation, no broadphase, no swept
-collision, no dynamic-dynamic contacts. Treat it as a starting point, not a
-finished physics engine.
+`PhysicsWorld` API:
+
+- `AddBox(AABB, u16 layer = PHYS_LAYER_WORLD) -> int id`, `RemoveBox(id)`,
+  `BoxCount()`, `Clear()`.
+- Static boxes are kept sorted by `min.x`; queries use that as a
+  sweep-and-prune broadphase before exact AABB/slab tests.
+- `RayAABB(start, end, box, t, normal)` — standalone segment-vs-AABB slab test.
+- `Raycast(start, end, layer_mask)` — returns a `PhysicsHit` (never null).
+- `SweepAABB(start, end, half_extents, layer_mask)` — swept AABB/expanded-box
+  test.
+- `QueryAABB(bounds, layer_mask) -> int[] ids`, `OverlapAABB(bounds, box_id,
+  layer_mask)`.
+- `PointBlocked(point, layer_mask)` — cheap hitscan/projectile test.
+- `MoveActor(position, velocity, half_extents, dt, layer_mask)` — vertical then
+  horizontal resolution, returns `PhysicsMoveResult`.
+- `AddBody(...)`, `RemoveBody(body)`, `Step(dt)` — integrate dynamic bodies
+  with gravity + `MoveActor`, then basic smallest-axis body-vs-body pushing.
+
+The implicit `y <= 0` floor is part of the world layer. The demo adds matching
+static boxes on both sides through `DemoWorld::AddDemoPhysics()` so client
+prediction collides with the same world. `PlayerEntity` uses `MoveActor`;
+`ProjectileEntity` and `Combat.as` use `Raycast`/`RayAABB`.
+
+Static boxes with `PHYS_LAYER_TRIGGER` are trigger volumes queried by game code
+via `QueryAABB`/`OverlapAABB`; actors whose mask only includes the world layer
+ignore them. This is still AABB-only: no rotated boxes, restitution, friction,
+constrained joints or full rigid-body dynamics. Treat it as a foundation.
 
 ### 3.6 Rendering
 
@@ -610,6 +638,11 @@ Working and user-verified:
 - remote-client movement prediction/reconciliation
 - projectile replication
 - simple AABB physics, jumping, standing on props
+- physics v2: collision layers, X-axis sweep-and-prune broadphase, `RayAABB`,
+  `Raycast`, `SweepAABB`, `QueryAABB`/`OverlapAABB`, dynamic `PhysicsBody`
+  stepping and trigger-layer query support
+- combat: projectile swept hit tests, target health/damage, death/respawn,
+  kills/deaths score replicated to the HUD
 - textured, material-colored cached `SMesh` cubes
 - GLSL shader library (`Engine/Shader.as`, `Game/Shaders/unlit.*`) applied to
   cube materials, with a per-draw `uTint` uniform callback
@@ -622,15 +655,14 @@ Working and user-verified:
 
 Known limitations / likely next work:
 
-- Projectile hits are point tests; fast projectiles can tunnel. Use swept tests
-  or segmented checks before expanding weapons.
-- Physics has no broadphase, no rotated boxes, no dynamic-dynamic contacts.
+- Physics has no rotated boxes, restitution, friction, joints or full
+  rigid-body dynamics; body-vs-body pushing is basic.
 - World generation is `Game/World.as` only; no streaming or world networking.
 - Networking uses KAG commands; packet size and command reliability are bounded
   by KAG.
 - Dedicated-server deployment and reconnection/resync edge cases are lightly
   tested.
-- No game modes, scoring, spawning, inventory, audio, or UI beyond a tiny HUD.
+- No game modes, inventory, audio, or UI beyond a tiny HUD.
 - Bloom is a skybox shader ring blur only; there is no scene render target,
   HDR pass, or general post-processing pipeline yet.
 

@@ -27,7 +27,9 @@ class ProjectileEntity : Entity
 		prev_position = GetPosition();
 		Vec3f next = GetPosition() + velocity * dt;
 		SetPosition(next);
-		if (GetPhysics().PointBlocked(next))
+		PhysicsHit@ hit = GetPhysics().Raycast(prev_position, next,
+			PHYS_LAYER_WORLD);
+		if (hit.hit)
 			dead = true;
 	}
 

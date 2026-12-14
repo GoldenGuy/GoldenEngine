@@ -4,47 +4,6 @@
 
 const u16 PLAYER_HIT_DAMAGE = 34;
 
-bool SegmentAABB(Vec3f from, Vec3f to, Vec3f center, Vec3f half_extents,
-	float&out hit_t)
-{
-	Vec3f min = center - half_extents;
-	Vec3f max = center + half_extents;
-	Vec3f delta = to - from;
-
-	float[] start = { from.x, from.y, from.z };
-	float[] move = { delta.x, delta.y, delta.z };
-	float[] low = { min.x, min.y, min.z };
-	float[] high = { max.x, max.y, max.z };
-
-	float tmin = 0.0f;
-	float tmax = 1.0f;
-	for (uint axis = 0; axis < 3; axis++)
-	{
-		float d = move[axis];
-		if (d > -0.00001f && d < 0.00001f)
-		{
-			if (start[axis] < low[axis] || start[axis] > high[axis])
-				return false;
-			continue;
-		}
-
-		float a = (low[axis] - start[axis]) / d;
-		float b = (high[axis] - start[axis]) / d;
-		if (a > b)
-		{
-			float swap = a;
-			a = b;
-			b = swap;
-		}
-		if (a > tmin) tmin = a;
-		if (b < tmax) tmax = b;
-		if (tmin > tmax) return false;
-	}
-
-	hit_t = tmin;
-	return true;
-}
-
 void DamagePlayer(EntityManager@ entities, PlayerEntity@ target,
 	u16 amount, u16 attacker_netid)
 {
@@ -81,9 +40,11 @@ void ResolveProjectileHits(EntityManager@ entities)
 
 			// Body plus head. Position is the physics capsule centre.
 			Vec3f center = target.GetPosition() + Vec3f(0.0f, 0.2f, 0.0f);
+			Vec3f half(0.4f, 1.05f, 0.4f);
 			float t = 0.0f;
-			if (!SegmentAABB(projectile.prev_position, projectile.GetPosition(),
-				center, Vec3f(0.4f, 1.05f, 0.4f), t)) continue;
+			Vec3f normal;
+			if (!RayAABB(projectile.prev_position, projectile.GetPosition(),
+				AABB(center - half, center + half), t, normal)) continue;
 			if (t >= best_t) continue;
 			best_t = t;
 			@best_target = target;
