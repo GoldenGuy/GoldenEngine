@@ -534,6 +534,38 @@ KAG notes:
   window. Clear held input when focus is lost.
 - `getInterpolationFactor()` is available and is used for render interpolation.
 
+### 3.8 Level data
+
+`Game/LevelLoader.as` reads `ConfigFile` key/value maps and produces a
+`LevelData` containing generic `LevelObject`s plus spawn points. The demo map
+is `Game/Maps/arena.cfg`.
+
+Supported keys:
+
+```text
+box_count=N
+boxN_min=x,y,z
+boxN_max=x,y,z
+boxN_layer=1              # optional, defaults to PHYS_LAYER_WORLD
+trigger_count=N
+triggerN_min=x,y,z
+triggerN_max=x,y,z
+prop_count=N
+propN_pos=x,y,z
+propN_name=name           # optional
+spinner_count=N
+spinnerN_pos=x,y,z
+spawn_count=N
+spawnN_pos=x,y,z
+```
+
+`DemoGame::OnInit` loads the map on both sides, applies static boxes/triggers,
+then only the server spawns entities and uses the spawn points. If the file is
+missing/malformed, `DemoWorld` falls back to the old hardcoded arena. Player
+movement masks to `PHYS_LAYER_WORLD`, so trigger volumes do not block actors.
+Keep the map file and `DemoWorld` fallback layout in sync when changing the
+default arena.
+
 ---
 
 ## 4. KAG/AngelScript gotchas
@@ -643,6 +675,8 @@ Working and user-verified:
   stepping and trigger-layer query support
 - combat: projectile swept hit tests, target health/damage, death/respawn,
   kills/deaths score replicated to the HUD
+- data-driven demo arena loaded from `Game/Maps/arena.cfg` (static boxes,
+  trigger volumes, props, spinner, spawn points) with a hardcoded fallback
 - textured, material-colored cached `SMesh` cubes
 - GLSL shader library (`Engine/Shader.as`, `Game/Shaders/unlit.*`) applied to
   cube materials, with a per-draw `uTint` uniform callback

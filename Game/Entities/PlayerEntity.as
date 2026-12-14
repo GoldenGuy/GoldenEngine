@@ -31,7 +31,8 @@ PhysicsMoveResult SimulatePlayerMove(Vec3f position, float vel_y, InputState inp
 	velocity.y -= 25.0f * dt;
 
 	Vec3f half_extents(0.35f, 0.85f, 0.35f);
-	PhysicsMoveResult result = GetPhysics().MoveActor(position, velocity, half_extents, dt);
+	PhysicsMoveResult result = GetPhysics().MoveActor(position, velocity,
+		half_extents, dt, PHYS_LAYER_WORLD);
 
 	if (input.Has(InputBit::jump) && result.grounded)
 	{

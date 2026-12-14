@@ -1,8 +1,67 @@
 
-// Static demo level: the five boxes, the spinner and the ground. Physics boxes
-// are added on both sides so client prediction uses the same collision world.
+// Demo level. Everything is read from Game/Maps/arena.cfg so maps can be
+// changed without editing AngelScript. Physics is loaded on both sides so
+// client prediction sees the same world as the server.
 
-void AddDemoPhysics()
+const string DEMO_LEVEL_PATH = "Game/Maps/arena.cfg";
+
+LevelData@ LoadDemoLevel()
+{
+	return LoadLevelConfig(DEMO_LEVEL_PATH);
+}
+
+void ApplyLevelPhysics(LevelData@ level)
+{
+	if (level is null) return;
+	for (uint i = 0; i < level.objects.size(); i++)
+	{
+		LevelObject@ object = level.objects[i];
+		if (object is null) continue;
+		if (object.kind == "box" || object.kind == "trigger")
+			GetPhysics().AddBox(AABB(object.min, object.max), object.layer);
+	}
+}
+
+void SpawnLevelWorld(Game@ game, LevelData@ level)
+{
+	SkyboxEntity@ skybox = SkyboxEntity();
+	skybox.type = 4;
+	skybox.SetName("skybox");
+	game.entities.Add(skybox);
+
+	GroundEntity@ ground = GroundEntity();
+	ground.type = 5;
+	ground.SetPosition(Vec3f(0.0f, -0.5f, 0.0f));
+	ground.SetName("ground");
+	game.entities.Add(ground);
+
+	if (level is null) return;
+	for (uint i = 0; i < level.objects.size(); i++)
+	{
+		LevelObject@ object = level.objects[i];
+		if (object is null) continue;
+
+		if (object.kind == "prop")
+		{
+			PropEntity@ prop = PropEntity();
+			prop.type = 1;
+			prop.SetPosition(object.position);
+			prop.SetName(object.name);
+			game.entities.Add(prop);
+		}
+		else if (object.kind == "spinner")
+		{
+			SpinnerEntity@ spinner = SpinnerEntity();
+			spinner.type = 2;
+			spinner.SetPosition(object.position);
+			spinner.SetName(object.name);
+			game.entities.Add(spinner);
+		}
+	}
+}
+
+// Fallback used only if the map file is missing or malformed.
+void AddFallbackDemoPhysics()
 {
 	for (int i = 0; i < 5; i++)
 	{
@@ -16,7 +75,7 @@ void AddDemoPhysics()
 		spinner_pos + Vec3f(0.5f, 0.5f, 0.5f)));
 }
 
-void SpawnDemoWorld(Game@ game)
+void SpawnFallbackDemoWorld(Game@ game)
 {
 	SkyboxEntity@ skybox = SkyboxEntity();
 	skybox.type = 4;

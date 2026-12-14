@@ -11,6 +11,7 @@
 
 #include "PlayerInput.as"
 #include "PredictionHistory.as"
+#include "LevelLoader.as"
 #include "DemoWorld.as"
 #include "Projectiles.as"
 #include "Combat.as"
@@ -20,6 +21,7 @@ class DemoGame : Game
 {
 	PlayerInputController input_controller;
 	PredictionHistory prediction;
+	Vec3f[] spawn_points;
 
 	void RegisterEntities(EntityRegistry@ registry)
 	{
@@ -44,11 +46,21 @@ class DemoGame : Game
 
 	void OnInit()
 	{
-		AddDemoPhysics();
+		LevelData@ level = LoadDemoLevel();
+		if (level is null)
+			AddFallbackDemoPhysics();
+		else
+			ApplyLevelPhysics(level);
 
 		if (!isServer()) return;
 
-		SpawnDemoWorld(this);
+		if (level is null)
+			SpawnFallbackDemoWorld(this);
+		else
+		{
+			spawn_points = level.spawns;
+			SpawnLevelWorld(this, level);
+		}
 		EnsurePlayerEntities();
 	}
 
@@ -234,7 +246,10 @@ class DemoGame : Game
 
 		PlayerEntity@ entity = PlayerEntity();
 		entity.owner_netid = netid;
-		entity.SetPosition(PlayerSpawnPosition(netid));
+		Vec3f spawn = PlayerSpawnPosition(netid);
+		if (spawn_points.size() > 0)
+			spawn = spawn_points[0] + Vec3f(float(int(netid) - 1) * 0.8f, 0.0f, 0.0f);
+		entity.SetPosition(spawn);
 		entity.SetName(player.getUsername());
 		entities.Add(entity);
 	}
