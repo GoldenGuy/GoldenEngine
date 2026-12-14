@@ -22,6 +22,10 @@ class DemoGame : Game
 	PlayerInputController input_controller;
 	PredictionHistory prediction;
 	Vec3f[] spawn_points;
+	u16 local_health = 100;
+	bool local_alive = true;
+	u16 local_kills = 0;
+	u16 local_deaths = 0;
 
 	void RegisterEntities(EntityRegistry@ registry)
 	{
@@ -75,6 +79,10 @@ class DemoGame : Game
 		prediction.Clear();
 		local_input_seq = 0;
 		next_input_seq = 1;
+		local_health = 100;
+		local_alive = true;
+		local_kills = 0;
+		local_deaths = 0;
 	}
 
 	Entity@ Create(u16 type)
@@ -118,8 +126,7 @@ class DemoGame : Game
 
 	// Rewind to the authoritative state, then replay every input the server
 	// had not consumed yet. This is what makes prediction converge.
-	void OnLocalState(u32 seq, Vec3f position, float vel_y, bool grounded,
-		u16 health, bool alive, u16 kills, u16 deaths)
+	void OnLocalState(u32 seq, Vec3f position, float vel_y, bool grounded)
 	{
 		if (!prediction.Acknowledge(seq)) return;
 
@@ -132,18 +139,17 @@ class DemoGame : Game
 		entity.SetPosition(position);
 		entity.vel_y.Set(vel_y);
 		entity.grounded.Set(grounded);
-		entity.health.Set(health);
-		entity.alive.Set(alive);
-		entity.kills.Set(kills);
-		entity.deaths.Set(deaths);
+		entity.health.Set(local_health);
+		entity.alive.Set(local_alive);
+		entity.kills.Set(local_kills);
+		entity.deaths.Set(local_deaths);
 
 		for (uint i = 0; i < prediction.Size(); i++)
 			entity.ApplyPrediction(prediction.Get(i).input);
 	}
 
 	bool GetPlayerState(u16 netid, u32&out seq, Vec3f&out position,
-		float&out vel_y, bool&out grounded, u16&out health, bool&out alive,
-		u16&out kills, u16&out deaths)
+		float&out vel_y, bool&out grounded)
 	{
 		PlayerEntity@ entity = cast<PlayerEntity>(entities.GetPlayerEntity(netid));
 		if (entity is null) return false;
@@ -151,11 +157,35 @@ class DemoGame : Game
 		position = entity.GetPosition();
 		vel_y = entity.vel_y.Get();
 		grounded = entity.grounded.Get();
-		health = entity.health.Get();
-		alive = entity.alive.Get();
-		kills = entity.kills.Get();
-		deaths = entity.deaths.Get();
 		return true;
+	}
+
+	// Combat state is game-owned; the engine only carries the packet.
+	void WritePlayerState(u16 netid, CBitStream@ stream)
+	{
+		if (stream is null) return;
+		PlayerEntity@ entity = cast<PlayerEntity>(entities.GetPlayerEntity(netid));
+		if (entity is null)
+		{
+			stream.write_u16(0);
+			stream.write_bool(false);
+			stream.write_u16(0);
+			stream.write_u16(0);
+			return;
+		}
+		stream.write_u16(entity.health.Get());
+		stream.write_bool(entity.alive.Get());
+		stream.write_u16(entity.kills.Get());
+		stream.write_u16(entity.deaths.Get());
+	}
+
+	void ReadPlayerState(CBitStream@ stream)
+	{
+		if (stream is null) return;
+		local_health = stream.read_u16();
+		local_alive = stream.read_bool();
+		local_kills = stream.read_u16();
+		local_deaths = stream.read_u16();
 	}
 
 	void TickServer()

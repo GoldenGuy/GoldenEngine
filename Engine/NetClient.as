@@ -104,17 +104,17 @@ class NetworkClient
 			position.z = stream.read_f32();
 			float vel_y = stream.read_f32();
 			bool grounded = stream.read_bool();
-			u16 health = stream.read_u16();
-			bool alive = stream.read_bool();
-			u16 kills = stream.read_u16();
-			u16 deaths = stream.read_u16();
-			game.OnLocalState(seq, position, vel_y, grounded,
-				health, alive, kills, deaths);
+			game.ReadPlayerState(stream);
+			game.OnLocalState(seq, position, vel_y, grounded);
 		}
 		else if (cmd == net_cmds.reject)
 		{
 			u32 server_schema = stream.read_u32();
-			Print("[GE] rejected by server, schema=" + server_schema, PrintColor::RED);
+			u16 server_protocol = stream.read_u16();
+			u8 reason = stream.read_u8();
+			Print("[GE] rejected by server, schema=" + server_schema
+				+ " protocol=" + server_protocol + " reason=" + reason,
+				PrintColor::RED);
 			fatal = true;
 		}
 	}
@@ -240,6 +240,8 @@ class NetworkClient
 		if (local is null) return;
 
 		CBitStream stream;
+		stream.write_u16(GE_PROTOCOL_VERSION);
+		stream.write_u32(game.registry.GlobalSchemaHash());
 		stream.write_u16(local.getNetworkID());
 		getRules().SendCommand(net_cmds.hello, stream);
 		hello_sent = true;

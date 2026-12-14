@@ -39,7 +39,7 @@ class NetCommandIDs
 
 NetCommandIDs net_cmds;
 
-const u8  GE_PROTOCOL_VERSION    = 6;
+const u8  GE_PROTOCOL_VERSION    = 7;
 const u8  GE_SNAPSHOT_HZ         = 30;
 const u32 GE_MAX_PACKET_BITS     = 30000;  // below the observed command limit
 const u16 GE_NULL_ID             = 0xFFFF;
@@ -121,4 +121,3 @@ uint SnapshotIntervalTicks()
 	uint interval = ticks / GE_SNAPSHOT_HZ;
 	return interval < 1 ? 1 : interval;
 }
-

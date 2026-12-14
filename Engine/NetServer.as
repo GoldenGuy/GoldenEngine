@@ -101,9 +101,26 @@ class NetworkServer
 
 		if (cmd == net_cmds.hello)
 		{
+			u16 protocol = stream.read_u16();
+			u32 schema = stream.read_u32();
 			u16 netid = stream.read_u16();
 			CPlayer@ player = getPlayerByNetworkId(netid);
 			if (player is null) return;
+
+			if (protocol != GE_PROTOCOL_VERSION
+				|| schema != game.registry.GlobalSchemaHash())
+			{
+				CBitStream reject;
+				reject.write_u32(game.registry.GlobalSchemaHash());
+				reject.write_u16(GE_PROTOCOL_VERSION);
+				reject.write_u8(1);
+				SendTo(player, net_cmds.reject, reject);
+				Print("[GE] rejecting netid=" + netid
+					+ " protocol=" + protocol + " schema=" + schema,
+					PrintColor::RED);
+				return;
+			}
+
 			ServerPeer@ peer = EnsurePeer(netid);
 			if (!peer.entity_ready)
 			{
@@ -254,12 +271,8 @@ class NetworkServer
 			Vec3f position;
 			float vel_y;
 			bool grounded;
-			u16 health;
-			bool alive;
-			u16 kills;
-			u16 deaths;
-			if (!game.GetPlayerState(peer.netid, seq, position, vel_y, grounded,
-				health, alive, kills, deaths)) continue;
+			if (!game.GetPlayerState(peer.netid, seq, position, vel_y, grounded))
+				continue;
 			if (seq == 0 || seq <= peer.last_state_seq) continue;
 			peer.last_state_seq = seq;
 
@@ -272,10 +285,7 @@ class NetworkServer
 			state.write_f32(position.z);
 			state.write_f32(vel_y);
 			state.write_bool(grounded);
-			state.write_u16(health);
-			state.write_bool(alive);
-			state.write_u16(kills);
-			state.write_u16(deaths);
+			game.WritePlayerState(peer.netid, state);
 			SendTo(player, net_cmds.input_state, state);
 		}
 	}
