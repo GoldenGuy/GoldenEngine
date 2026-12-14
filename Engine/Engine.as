@@ -12,6 +12,7 @@
 #include "NetProtocol.as"
 #include "NetCommon.as"
 #include "NetField.as"
+#include "SelfTest.as"
 
 #include "Entity.as"
 #include "Camera.as"
@@ -27,6 +28,9 @@ Game@ game;
 
 void onInit(CRules@ this)
 {
+	if (isServer())
+		RunEngineSelfTests();
+
 	if (isClient())
 		this.set_s32("render_id", -1);
 
