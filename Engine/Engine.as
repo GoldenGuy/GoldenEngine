@@ -6,6 +6,7 @@
 #include "Physics.as"
 #include "Debug.as"
 #include "Shader.as"
+#include "AssetLibrary.as"
 #include "RenderUtil.as"
 
 #include "NetProtocol.as"
@@ -47,8 +48,11 @@ void onReload(CRules@ this)
 	{
 		if (g_shaders is null)
 			@g_shaders = ShaderLibrary();
-		g_shaders.Compile("unlit", "../Game/Shaders/unlit.vert", "../Game/Shaders/unlit.frag",
-			SMaterial::SOLID, @ShaderTintCallback);
+		game.RegisterAssetCallbacks(g_shaders);
+		if (!LoadShaderManifest("Game/Assets.cfg"))
+			g_shaders.Compile("unlit", AssetShaderPath("unlit.vert"),
+				AssetShaderPath("unlit.frag"), SMaterial::SOLID,
+				@ShaderTintCallback);
 	}
 
 	Print("[GE] " + RoleName() + " ready, schema=" + game.registry.GlobalSchemaHash(), PrintColor::GRN);

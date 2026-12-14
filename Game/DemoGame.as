@@ -88,6 +88,14 @@ class DemoGame : Game
 		return null;
 	}
 
+	void RegisterAssetCallbacks(ShaderLibrary@ shaders)
+	{
+		if (shaders is null || shaders.Get("skybox") !is null) return;
+		shaders.Compile("skybox", AssetShaderPath("skybox.vert"),
+			AssetShaderPath("skybox.frag"), SMaterial::SOLID,
+			@SkyboxUniformCallback);
+	}
+
 	void UpdateLocalInput()
 	{
 		input_controller.Update(local_input);

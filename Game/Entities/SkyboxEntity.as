@@ -84,7 +84,7 @@ void BuildSkyboxMesh(SMesh@ mesh)
 
 	SMaterial material;
 	material.DisableAllFlags();
-	material.AddTexture("Game/SkyBox.png", 0);
+	material.AddTexture(AssetTexturePath("SkyBox.png"), 0);
 	material.SetFlag(SMaterial::COLOR_MASK, true);
 	material.SetFlag(SMaterial::LIGHTING, false);
 	material.SetFlag(SMaterial::TEXTURE_WRAP, false);
@@ -116,7 +116,7 @@ void EnsureSkyboxMesh()
 
 	// The skybox owns its shader; the engine only keeps the generic library.
 	if (g_shaders !is null && g_shaders.Get("skybox") is null)
-		g_shaders.Compile("skybox", "../Game/Shaders/skybox.vert", "../Game/Shaders/skybox.frag",
+		g_shaders.Compile("skybox", AssetShaderPath("skybox.vert"), AssetShaderPath("skybox.frag"),
 			SMaterial::SOLID, @SkyboxUniformCallback);
 	BuildSkyboxMesh(g_skybox_mesh);
 }

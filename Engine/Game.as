@@ -31,6 +31,10 @@ class Game : EntityFactory
 	// GPU shader registry. null on dedicated servers (no renderer).
 	ShaderLibrary@ GetShaders() { return g_shaders; }
 
+	// Client only: register game-specific shader callbacks before the engine
+	// loads the shader manifest. Data-only shaders belong in Game/Assets.cfg.
+	void RegisterAssetCallbacks(ShaderLibrary@ shaders) {}
+
 	// ---- overrides -------------------------------------------------------
 	void RegisterEntities(EntityRegistry@ registry) {}
 	void OnInit() {}

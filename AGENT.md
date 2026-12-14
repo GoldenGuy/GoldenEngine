@@ -566,6 +566,26 @@ movement masks to `PHYS_LAYER_WORLD`, so trigger volumes do not block actors.
 Keep the map file and `DemoWorld` fallback layout in sync when changing the
 default arena.
 
+### 3.9 Assets and shaders
+
+`Engine/AssetLibrary.as` owns asset path helpers and the shader manifest:
+
+- `AssetTexturePath(file)` → `"Game/" + file` (use for game textures in
+  `SMaterial::AddTexture`; e.g. `SkyBox.png`).
+- `AssetShaderPath(file)` → `"../Game/Shaders/" + file` (relative to KAG's
+  shader search root).
+- `LoadShaderManifest("Game/Assets.cfg")` compiles data-only shader entries
+  into `g_shaders`. Manifest keys are `shader_count`, `shaderN_name`,
+  `shaderN_vertex`, `shaderN_fragment`, `shaderN_base` (`solid`/`lightmap`),
+  `shaderN_callback` (`tint`/`none`).
+- Game-specific shader callbacks are compiled in
+  `DemoGame::RegisterAssetCallbacks(ShaderLibrary@)` (called by the engine
+  before the manifest; currently registers the skybox shader). Do not add
+  engine hardcoded calls to game callback functions.
+- Shader source layout and legacy GLSL rules are described in 3.6. Texture
+  assets are referenced by path; meshes are cached `SMesh` objects built by
+  `RenderUtil`/game code rather than loaded through a model importer.
+
 ---
 
 ## 4. KAG/AngelScript gotchas
@@ -677,6 +697,9 @@ Working and user-verified:
   kills/deaths score replicated to the HUD
 - data-driven demo arena loaded from `Game/Maps/arena.cfg` (static boxes,
   trigger volumes, props, spinner, spawn points) with a hardcoded fallback
+- asset manifest `Game/Assets.cfg` for data-only shader programs and
+  `AssetTexturePath`/`AssetShaderPath` helpers; game-specific shader callbacks
+  are registered by the game before manifest load
 - textured, material-colored cached `SMesh` cubes
 - GLSL shader library (`Engine/Shader.as`, `Game/Shaders/unlit.*`) applied to
   cube materials, with a per-draw `uTint` uniform callback
