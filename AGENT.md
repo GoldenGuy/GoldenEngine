@@ -20,14 +20,19 @@ GoldenEngine/
   Engine/            Reusable framework: maths, entities, networking, physics,
                      rendering, shaders, camera, debug helpers. Nothing in here
                      may know about a concrete game's models or world.
+    AssetLibrary.as  Asset path helpers + data-driven shader manifest loader.
+    SelfTest.as      Deterministic engine regression checks run on server start.
   Game/              The concrete game. Main.as is the entry point.
     Main.as          Entry point; only includes DemoGame.as and StartGame().
     DemoGame.as      DemoGame : Game. Composition root for demo behavior.
     PlayerInput.as   First-person input sampling / focus / mouse capture.
     PredictionHistory.as  Client input-history buffer for reconciliation.
-    DemoWorld.as     Demo box physics + initial entity spawning.
+    LevelLoader.as   ConfigFile level parser (boxes, triggers, props, spawns).
+    DemoWorld.as     Applies level physics + spawns level entities; hardcoded fallback.
     Projectiles.as   Demo projectile spawning / fire-edge handling.
     DemoHUD.as       Demo debug overlay.
+    Assets.cfg       Data-only shader manifest.
+    Maps/arena.cfg   Default demo arena description.
     Shaders/         Game GLSL sources compiled by Render::CompileShader.
     Entities/        PlayerEntity, PropEntity, SpinnerEntity, ProjectileEntity,
                      SkyboxEntity, GroundEntity.
@@ -109,6 +114,7 @@ Healthy server/localhost prints:
 ```text
 [GE] EntityManager.Attach factory=ok
 [GE] Game.Init factory=ok
+[GE] self-test 11/11 passed
 [GE] role=server server=1 client=0 schema=... entity_types=...
 [GE] server ready, schema=...
 ```
@@ -117,6 +123,7 @@ Remote client also prints:
 
 ```text
 [GE] welcomed by server, netid=... entities=... schema=...
+[GE] baseline complete
 ```
 
 Startup is slow (often 20–25 seconds; large KAG data load). A zero-byte log or
@@ -165,11 +172,13 @@ prove the remote-client path.
 #include "Physics.as"
 #include "Debug.as"
 #include "Shader.as"
+#include "AssetLibrary.as"
 #include "RenderUtil.as"
 
 #include "NetProtocol.as"
 #include "NetCommon.as"
 #include "NetField.as"
+#include "SelfTest.as"
 
 #include "Entity.as"
 #include "Camera.as"
@@ -188,10 +197,13 @@ Include order matters: types must exist before use. Includes resolve by
 
 Lifecycle:
 
-- `onInit`: store the render script id; call `onReload`; on servers, create a
-  dummy blob (`server_CreateBlob("blob")`) to avoid KAG's "Connecting..." overlay.
-- `onReload`: `StartGame()`, `game.Init()`, `NetworkAttach(game)`, register the
-  render callback on clients.
+- `onInit`: on servers run `RunEngineSelfTests()` first; store the render script
+  id; call `onReload`; on servers create a dummy blob
+  (`server_CreateBlob("blob")`) to avoid KAG's "Connecting..." overlay.
+- `onReload`: `StartGame()`, `game.Init()`, `NetworkAttach(game)`. On clients,
+  create `g_shaders`, call `game.RegisterAssetCallbacks(g_shaders)`, load
+  `Game/Assets.cfg` via `LoadShaderManifest` (falling back to the unlit shader),
+  then register the render callback.
 - `onTick`: `game.Tick()`, then `GetNetwork().PostTick()`.
 - `Render(id)`: `game.Render(GetNetwork().GetRenderTick())`.
 - `ShowTeamMenu` is deliberately empty; do not re-enable vanilla UI.
@@ -212,13 +224,14 @@ Overridable parts:
 ```angelscript
 void RegisterEntities(EntityRegistry@ registry)
 void OnInit()
+void RegisterAssetCallbacks(ShaderLibrary@ shaders)  // client, before manifest load
 void UpdateLocalInput()
 void PredictLocalPlayer()          // remote client only
 bool GetPlayerState(u16 netid, u32 &out seq, Vec3f &out position,
-    float &out vel_y, bool &out grounded, u16 &out health, bool &out alive,
-    u16 &out kills, u16 &out deaths)   // server, input-state packets
-void OnLocalState(u32 seq, Vec3f position, float vel_y, bool grounded,
-    u16 health, bool alive, u16 kills, u16 deaths) // remote client correction
+    float &out vel_y, bool &out grounded) // server, generic prediction state
+void WritePlayerState(u16 netid, CBitStream@ stream) // game-owned packet tail
+void ReadPlayerState(CBitStream@ stream)
+void OnLocalState(u32 seq, Vec3f position, float vel_y, bool grounded) // remote client
 void OnClientReset()               // welcome/resync
 void ResetPlayerInput(u16 netid)   // server resync
 void TickClient()
@@ -241,6 +254,13 @@ if client: TickClient()
 
 Localhost is `isServer() && isClient()`, so it is authoritative and does **not**
 run prediction. `GetLocalRenderTick()` is `tick_counter - 1 + InterpFactor()`.
+
+The per-tick correction packet is engine-generic (sequence, position, vertical
+velocity, grounded). Games append their own state through
+`WritePlayerState(netid, stream)` on the server and consume it through
+`ReadPlayerState(stream)` on the client. `DemoGame` uses this for health,
+alive, kills and deaths; do not put game-specific fields back into the engine
+packet format.
 
 ### 3.3 Entity system
 
@@ -291,7 +311,7 @@ and client, the local player is simulated directly. `Network::Attach` uses
 
 Protocol constants and command ids are in `Engine/NetProtocol.as`:
 
-- `GE_PROTOCOL_VERSION = 6`
+- `GE_PROTOCOL_VERSION = 7`
 - `GE_SNAPSHOT_HZ = 30`
 - commands registered through `CRules::addCommandID` with `ge_*` names
 - `GE_MAX_PACKET_BITS`, baseline/snapshot chunk sizes
@@ -299,7 +319,8 @@ Protocol constants and command ids are in `Engine/NetProtocol.as`:
 Flow:
 
 ```text
-client hello
+client hello (protocol, schema, netid)
+server reject (schema, protocol, reason) if protocol/schema mismatch
 server welcome (schema, protocol, tick, netid, entity count)
 client ack
 server baseline chunks
@@ -307,7 +328,8 @@ server baseline_done
 client snapshot_ack
 server snapshots (30 Hz, while baseline is acked)
 client input packets (seq + InputState)
-server input_state packets (authoritative seq/position/velocity/health/alive/kills/deaths)
+server input_state packets (authoritative seq/position/velocity/grounded + game-owned tail)
+game-owned state tail currently health/alive/kills/deaths (DemoGame)
 ```
 
 Command dispatch is directional. Client→server uses
@@ -328,6 +350,20 @@ Remote-client prediction:
 The local player's entity must be excluded from client snapshot writes; the
 client owns its predicted transform. Do not reintroduce the old bug where every
 owned entity was skipped.
+
+Late join / teardown behavior:
+
+- A client retries `hello` every 60 ticks until welcomed. The server validates
+  the client's protocol/schema before creating a peer and sends `reject` on
+  mismatch.
+- A duplicate hello for a peer that is already welcomed and baseline-complete
+  is ignored. A waiting client is re-welcomed after a timeout.
+- A peer that stops acknowledging snapshots is re-baselined by `SendWelcome`
+  after the timeout/grace window.
+- `onPlayerLeave` removes the peer and calls `OnPlayerLeaveServer`, where
+  `DemoGame` removes that player's entity. The next snapshot tells clients to
+  remove it.
+- A rejected or protocol-mismatched client sets `fatal` and stops sending input.
 
 ### 3.5 Physics
 
@@ -362,10 +398,12 @@ Types and layers:
 - `AddBody(...)`, `RemoveBody(body)`, `Step(dt)` — integrate dynamic bodies
   with gravity + `MoveActor`, then basic smallest-axis body-vs-body pushing.
 
-The implicit `y <= 0` floor is part of the world layer. The demo adds matching
-static boxes on both sides through `DemoWorld::AddDemoPhysics()` so client
-prediction collides with the same world. `PlayerEntity` uses `MoveActor`;
-`ProjectileEntity` and `Combat.as` use `Raycast`/`RayAABB`.
+The implicit `y <= 0` floor is part of the world layer. The demo loads the same
+static boxes/triggers on both sides from `Game/Maps/arena.cfg` through
+`LevelLoader`/`DemoWorld`, so client prediction collides with the same world;
+the hardcoded fallback is only used when the map is missing. `PlayerEntity`
+uses `MoveActor(..., PHYS_LAYER_WORLD)`; `ProjectileEntity` and `Combat.as` use
+`Raycast`/`RayAABB`.
 
 Static boxes with `PHYS_LAYER_TRIGGER` are trigger volumes queried by game code
 via `QueryAABB`/`OverlapAABB`; actors whose mask only includes the world layer
@@ -465,6 +503,9 @@ on dedicated servers. `Game::GetShaders()` exposes it to game code.
 Current pipeline:
 
 - `Game/Shaders/unlit.vert` / `unlit.frag` are the default cube program.
+- `Game/Assets.cfg` is the data-only shader manifest. It currently declares
+  `unlit` with `callback=tint`; `DemoGame::RegisterAssetCallbacks` compiles the
+  game-specific `skybox` program before the manifest loads.
 - Vertex shaders use the fixed-function compatibility layout:
   `gl_ModelViewProjectionMatrix`, `gl_Vertex`, `gl_MultiTexCoord0`,
   `gl_TexCoord[0]`, `gl_Color`. Do **not** add `#version`.
@@ -514,10 +555,10 @@ Skybox details:
   alpha (`0` = 3×), but the current faces are white/alpha 1, so it is neutral.
   If the cross texture's face exposure is changed, this hook is available.
 
-Shader sources resolve through the KAG shader search path, which starts at
-`Mods/GoldenEngine/Shaders/`. The game's sources live in `Game/Shaders/`, so
-compile with `"../Game/Shaders/<file>.vert"` and the matching `.frag` (verified
-working). Do not use an absolute OS path. Shader changes require a KAG restart
+Shader sources are resolved through `AssetShaderPath(file)`, which returns
+`"../Game/Shaders/" + file` relative to KAG's shader search root. The game's
+sources live in `Game/Shaders/`; compile with the returned vertex/fragment
+paths. Do not hard-code absolute OS paths. Shader changes require a KAG restart
 (the library caches compiled programs for the session).
 
 ### 3.7 Camera and controls
@@ -585,6 +626,21 @@ default arena.
 - Shader source layout and legacy GLSL rules are described in 3.6. Texture
   assets are referenced by path; meshes are cached `SMesh` objects built by
   `RenderUtil`/game code rather than loaded through a model importer.
+
+### 3.10 Engine self-tests
+
+`Engine/SelfTest.as` runs deterministic checks on every server startup and logs
+one line:
+
+```text
+[GE] self-test 11/11 passed
+```
+
+The checks cover physics layers, ground blocking, ray/sweep/overlap queries,
+layer filtering, `MoveActor` landing/stopping, dynamic body settling and
+`InputState` serialization. Failures print `[GE] self-test FAIL: ...`. Add a
+check here when changing engine primitives; do not put world/game-specific
+assertions in the engine suite.
 
 ---
 
@@ -695,6 +751,10 @@ Working and user-verified:
   stepping and trigger-layer query support
 - combat: projectile swept hit tests, target health/damage, death/respawn,
   kills/deaths score replicated to the HUD
+- networking hardening: protocol 7 hello carries protocol/schema/netid, server
+  rejects mismatches, duplicate/retried hello is handled, late join/resync
+  re-baselines, player leave removes the peer/entity, and prediction correction
+  packets carry only engine kinematics plus a game-owned state tail
 - data-driven demo arena loaded from `Game/Maps/arena.cfg` (static boxes,
   trigger volumes, props, spinner, spawn points) with a hardcoded fallback
 - asset manifest `Game/Assets.cfg` for data-only shader programs and
@@ -703,6 +763,7 @@ Working and user-verified:
 - textured, material-colored cached `SMesh` cubes
 - GLSL shader library (`Engine/Shader.as`, `Game/Shaders/unlit.*`) applied to
   cube materials, with a per-draw `uTint` uniform callback
+- deterministic engine self-test suite runs on server start (`Engine/SelfTest.as`)
 - `Game/SkyBox.png` cube-cross skybox with a shader bloom around the sun; all
   skybox code is in `Game/Entities/SkyboxEntity.as`
 - skybox is a real networked entity (`SkyboxEntity`, type 4) with replicated
@@ -714,11 +775,13 @@ Known limitations / likely next work:
 
 - Physics has no rotated boxes, restitution, friction, joints or full
   rigid-body dynamics; body-vs-body pushing is basic.
-- World generation is `Game/World.as` only; no streaming or world networking.
+- Level content is a single static arena loaded from `Game/Maps/arena.cfg`; there
+  is no streaming, chunking, editor or world-save format.
 - Networking uses KAG commands; packet size and command reliability are bounded
   by KAG.
 - Dedicated-server deployment and reconnection/resync edge cases are lightly
-  tested.
+  tested; the engine self-tests cover physics/serialization primitives, not
+  full multi-process multiplayer.
 - No game modes, inventory, audio, or UI beyond a tiny HUD.
 - Bloom is a skybox shader ring blur only; there is no scene render target,
   HDR pass, or general post-processing pipeline yet.
