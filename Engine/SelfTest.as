@@ -73,6 +73,76 @@ void RunEngineSelfTests()
 	t.Check(blocked_pos.z > 8.6f && blocked_pos.z < 8.7f
 		&& blocked_vel.z == 0.0f, "actor stops at wall");
 
+	// Convex hull collision and stair stepping.
+	PhysicsWorld hull_world;
+	Vec3f[] hull_verts = {
+		Vec3f(-1, 0, 9), Vec3f(1, 0, 9), Vec3f(-1, 2, 9), Vec3f(1, 2, 9),
+		Vec3f(-1, 0, 11), Vec3f(1, 0, 11), Vec3f(-1, 2, 11), Vec3f(1, 2, 11)
+	};
+	Vec3f[] hull_normals = {
+		Vec3f(1, 0, 0), Vec3f(-1, 0, 0), Vec3f(0, 1, 0),
+		Vec3f(0, -1, 0), Vec3f(0, 0, 1), Vec3f(0, 0, -1)
+	};
+	float[] hull_offsets = { 1, 1, 2, 0, 11, -9 };
+	int hull_id = hull_world.AddHull(hull_verts, hull_normals, hull_offsets,
+		PHYS_LAYER_WORLD);
+	t.Check(hull_world.HullCount() == 1, "hull registered");
+	t.Check(hull_world.PointBlocked(Vec3f(0, 1, 10)), "hull blocks point");
+	PhysicsHit@ hull_hit = hull_world.Raycast(Vec3f(0, 1, 0),
+		Vec3f(0, 1, 20), PHYS_LAYER_WORLD);
+	t.Check(hull_hit !is null && hull_hit.box_id == hull_id
+		&& hull_hit.t > 0.44f && hull_hit.t < 0.46f, "ray hits hull");
+
+	PhysicsMoveResult hull_land = hull_world.MoveActor(Vec3f(0, 2.85f, 10),
+		Vec3f(0, -1, 0), Vec3f(0.35f, 0.85f, 0.35f), 1.0f / 30.0f,
+		PHYS_LAYER_WORLD);
+	t.Check(hull_land.grounded && hull_land.position.y > 2.84f
+		&& hull_land.position.y < 2.86f, "actor lands on hull");
+
+	PhysicsWorld step_world;
+	Vec3f[] step_verts = {
+		Vec3f(0.5f, -0.5f, -1), Vec3f(2, -0.5f, -1),
+		Vec3f(0.5f, 0.2f, -1), Vec3f(2, 0.2f, -1),
+		Vec3f(0.5f, -0.5f, 1), Vec3f(2, -0.5f, 1),
+		Vec3f(0.5f, 0.2f, 1), Vec3f(2, 0.2f, 1)
+	};
+	float[] step_offsets = { 2, -0.5f, 0.2f, 0.5f, 1, 1 };
+	step_world.AddHull(step_verts, hull_normals, step_offsets,
+		PHYS_LAYER_WORLD);
+	PhysicsMoveResult stepped = step_world.MoveCharacter(
+		Vec3f(0.1f, 0.85f, 0), Vec3f(6, -0.1f, 0),
+		Vec3f(0.35f, 0.85f, 0.35f), 1.0f / 30.0f, 0.45f,
+		PHYS_LAYER_WORLD);
+	t.Check(stepped.grounded && stepped.position.y > 1.0f
+		&& stepped.position.x > 0.25f, "character steps onto low hull");
+
+	PhysicsWorld ramp_world;
+	Vec3f[] ramp_verts = {
+		Vec3f(0, 0, -1), Vec3f(0, 0, 1), Vec3f(2, 0, -1),
+		Vec3f(2, 0, 1), Vec3f(2, 1, -1), Vec3f(2, 1, 1)
+	};
+	Vec3f[] ramp_normals = {
+		Vec3f(0, -1, 0), Vec3f(-0.4472f, 0.8944f, 0),
+		Vec3f(-1, 0, 0), Vec3f(1, 0, 0),
+		Vec3f(0, 0, 1), Vec3f(0, 0, -1)
+	};
+	float[] ramp_offsets = { 0, 0, 0, 2, 1, 1 };
+	ramp_world.AddHull(ramp_verts, ramp_normals, ramp_offsets, PHYS_LAYER_WORLD);
+	t.Check(ramp_world.PointBlocked(Vec3f(1, 0.3f, 0)),
+		"slope hull blocks inside point");
+	t.Check(!ramp_world.PointBlocked(Vec3f(1, 0.6f, 0)),
+		"slope hull leaves above space free");
+	PhysicsHit@ ramp_hit = ramp_world.Raycast(Vec3f(1, 1, 0),
+		Vec3f(1, -1, 0), PHYS_LAYER_WORLD);
+	t.Check(ramp_hit !is null && ramp_hit.hit
+		&& ramp_hit.point.y > 0.49f && ramp_hit.point.y < 0.51f,
+		"ray hits slope hull");
+	PhysicsMoveResult ramp_land = ramp_world.MoveActor(Vec3f(1.0f, 1.5f, 0.0f),
+		Vec3f(0.0f, -5.0f, 0.0f), Vec3f(0.35f, 0.85f, 0.35f), 0.1f,
+		PHYS_LAYER_WORLD);
+	t.Check(ramp_land.grounded && ramp_land.position.y > 1.0f,
+		"actor lands on slope hull");
+
 	PhysicsBody@ body = world.AddBody(Vec3f(0.0f, 3.0f, 0.0f),
 		Vec3f(0.5f, 0.5f, 0.5f));
 	for (int i = 0; i < 120; i++)

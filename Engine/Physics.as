@@ -28,6 +28,215 @@ class PhysicsBox
 	}
 };
 
+// Convex brush hull. Normals point outward and offsets are plane distances:
+// a point is inside when dot(normal, p) <= offset for every plane. Vertices
+// are kept explicitly so AABB-vs-hull SAT and ray clipping stay cheap.
+class PhysicsHull
+{
+	Vec3f[] vertices;
+	Vec3f[] normals;
+	float[] offsets;
+	int[] edge_a;
+	int[] edge_b;
+	AABB bounds;
+	u16 layer = PHYS_LAYER_WORLD;
+	int id = 0;
+
+	void Build(Vec3f[]@ in_vertices, Vec3f[]@ in_normals, float[]@ in_offsets,
+		u16 _layer, int _id)
+	{
+		vertices.resize(0);
+		for (uint i = 0; i < in_vertices.size(); i++)
+			vertices.insertLast(in_vertices[i]);
+		normals.resize(0);
+		for (uint i = 0; i < in_normals.size(); i++)
+			normals.insertLast(in_normals[i]);
+		offsets.resize(0);
+		for (uint i = 0; i < in_offsets.size(); i++)
+			offsets.insertLast(in_offsets[i]);
+
+		if (vertices.size() > 0)
+		{
+			Vec3f lo = vertices[0];
+			Vec3f hi = vertices[0];
+			for (uint i = 1; i < vertices.size(); i++)
+			{
+				lo.x = Maths::Min(lo.x, vertices[i].x);
+				lo.y = Maths::Min(lo.y, vertices[i].y);
+				lo.z = Maths::Min(lo.z, vertices[i].z);
+				hi.x = Maths::Max(hi.x, vertices[i].x);
+				hi.y = Maths::Max(hi.y, vertices[i].y);
+				hi.z = Maths::Max(hi.z, vertices[i].z);
+			}
+			bounds = AABB(lo, hi);
+		}
+		else
+		{
+			bounds = AABB(Vec3f(0.0f, 0.0f, 0.0f), Vec3f(0.0f, 0.0f, 0.0f));
+		}
+
+		layer = _layer;
+		id = _id;
+		edge_a.resize(0);
+		edge_b.resize(0);
+		for (uint i = 0; i < vertices.size(); i++)
+		{
+			for (uint j = i + 1; j < vertices.size(); j++)
+			{
+				int shared = 0;
+				for (uint k = 0; k < normals.size(); k++)
+				{
+					float di = PhysDot(normals[k], vertices[i]) - offsets[k];
+					float dj = PhysDot(normals[k], vertices[j]) - offsets[k];
+					if (Maths::Abs(di) < 0.01f && Maths::Abs(dj) < 0.01f)
+						shared++;
+				}
+				if (shared >= 2)
+				{
+					edge_a.insertLast(int(i));
+					edge_b.insertLast(int(j));
+				}
+			}
+		}
+	}
+};
+
+float PhysDot(Vec3f a, Vec3f b)
+{
+	return a.x * b.x + a.y * b.y + a.z * b.z;
+}
+
+Vec3f PhysCross(Vec3f a, Vec3f b)
+{
+	return Vec3f(a.y * b.z - a.z * b.y,
+		a.z * b.x - a.x * b.z,
+		a.x * b.y - a.y * b.x);
+}
+
+bool PhysHullContains(PhysicsHull@ hull, Vec3f point, float epsilon = 0.001f)
+{
+	for (uint i = 0; i < hull.normals.size(); i++)
+	{
+		if (PhysDot(hull.normals[i], point) > hull.offsets[i] + epsilon)
+			return false;
+	}
+	return true;
+}
+
+// Segment vs convex hull: clip the ray interval against every half-space.
+bool RayHull(Vec3f start, Vec3f end, PhysicsHull@ hull, float&out hit_t,
+	Vec3f&out normal)
+{
+	Vec3f delta = end - start;
+	float tmin = 0.0f;
+	float tmax = 1.0f;
+	int hit_plane = -1;
+
+	for (uint i = 0; i < hull.normals.size(); i++)
+	{
+		float dn = PhysDot(hull.normals[i], delta);
+		float dist = PhysDot(hull.normals[i], start) - hull.offsets[i];
+		if (dn > -0.00001f && dn < 0.00001f)
+		{
+			if (dist > 0.0f) return false;
+			continue;
+		}
+		float t = -dist / dn;
+		if (dn > 0.0f)
+		{
+			if (t < tmax) tmax = t;
+		}
+		else
+		{
+			if (t > tmin)
+			{
+				tmin = t;
+				hit_plane = int(i);
+			}
+		}
+		if (tmin > tmax) return false;
+	}
+
+	if (hit_plane < 0 || tmin < 0.0f || tmin > 1.0f) return false;
+	hit_t = tmin;
+	normal = hull.normals[hit_plane];
+	return true;
+}
+
+// AABB-vs-convex-hull SAT. Axes are the box axes, the hull face normals and
+// the hull-edge × box-axis cross products. Returns the minimum translation
+// normal (from hull toward the box) and depth.
+bool PhysicsHullSAT(Vec3f center, Vec3f half_extents, PhysicsHull@ hull,
+	Vec3f&out normal, float&out depth)
+{
+	Vec3f hull_center = (hull.bounds.min + hull.bounds.max) * 0.5f;
+	Vec3f[] axes;
+	axes.insertLast(Vec3f(1.0f, 0.0f, 0.0f));
+	axes.insertLast(Vec3f(0.0f, 1.0f, 0.0f));
+	axes.insertLast(Vec3f(0.0f, 0.0f, 1.0f));
+	for (uint i = 0; i < hull.normals.size(); i++)
+		axes.insertLast(hull.normals[i]);
+
+	Vec3f[] box_axes;
+	box_axes.insertLast(Vec3f(1.0f, 0.0f, 0.0f));
+	box_axes.insertLast(Vec3f(0.0f, 1.0f, 0.0f));
+	box_axes.insertLast(Vec3f(0.0f, 0.0f, 1.0f));
+
+	for (uint e = 0; e < hull.edge_a.size(); e++)
+	{
+		Vec3f edge = hull.vertices[hull.edge_b[e]] - hull.vertices[hull.edge_a[e]];
+		for (uint b = 0; b < box_axes.size(); b++)
+		{
+			Vec3f axis = PhysCross(edge, box_axes[b]);
+			if (PhysDot(axis, axis) > 0.0000001f)
+				axes.insertLast(axis);
+		}
+	}
+
+	float best_depth = 1.0e30f;
+	Vec3f best_axis;
+	bool found = false;
+	for (uint i = 0; i < axes.size(); i++)
+	{
+		Vec3f axis = axes[i];
+		float length = axis.Length();
+		if (length < 0.00001f) continue;
+		axis /= length;
+
+		float hmin = 1.0e30f;
+		float hmax = -1.0e30f;
+		for (uint v = 0; v < hull.vertices.size(); v++)
+		{
+			float p = PhysDot(axis, hull.vertices[v]);
+			if (p < hmin) hmin = p;
+			if (p > hmax) hmax = p;
+		}
+
+		float c = PhysDot(axis, center);
+		float r = half_extents.x * Maths::Abs(axis.x)
+			+ half_extents.y * Maths::Abs(axis.y)
+			+ half_extents.z * Maths::Abs(axis.z);
+		float bmin = c - r;
+		float bmax = c + r;
+		float overlap = Maths::Min(hmax, bmax) - Maths::Max(hmin, bmin);
+		if (overlap <= 0.0f) return false;
+
+		if (overlap < best_depth)
+		{
+			best_depth = overlap;
+			if (PhysDot(center - hull_center, axis) < 0.0f)
+				axis = -axis;
+			best_axis = axis;
+			found = true;
+		}
+	}
+
+	if (!found) return false;
+	normal = best_axis;
+	depth = best_depth;
+	return true;
+}
+
 class PhysicsHit
 {
 	bool hit = false;
@@ -121,6 +330,7 @@ bool RayAABB(Vec3f start, Vec3f end, AABB box, float&out hit_t,
 class PhysicsWorld
 {
 	private PhysicsBox@[] boxes;
+	private PhysicsHull@[] hulls;
 	private PhysicsBody@[] bodies;
 	private int next_id = 1;
 	Vec3f gravity = Vec3f(0.0f, -25.0f, 0.0f);
@@ -128,6 +338,7 @@ class PhysicsWorld
 	void Clear()
 	{
 		boxes.resize(0);
+		hulls.resize(0);
 		bodies.resize(0);
 		next_id = 1;
 	}
@@ -254,6 +465,20 @@ class PhysicsWorld
 	}
 
 	uint BoxCount() const { return boxes.size(); }
+	uint HullCount() const { return hulls.size(); }
+
+	// Adds a convex brush hull. Vertices and planes are copied; the caller's
+	// temporary arrays can be released immediately.
+	int AddHull(Vec3f[]@ vertices, Vec3f[]@ normals, float[]@ offsets,
+		u16 layer = PHYS_LAYER_WORLD)
+	{
+		PhysicsHull@ entry = PhysicsHull();
+		entry.Build(vertices, normals, offsets, layer, next_id);
+		next_id++;
+		hulls.insertLast(entry);
+		SortHulls();
+		return entry.id;
+	}
 
 	// Sweep-and-prune on the X axis. Boxes stay sorted by min.x so queries can
 	// stop as soon as a box starts to the right of the query. Build a fresh
@@ -273,7 +498,26 @@ class PhysicsWorld
 		boxes = sorted;
 	}
 
+	private void SortHulls()
+	{
+		PhysicsHull@[] sorted;
+		for (uint i = 0; i < hulls.size(); i++)
+		{
+			PhysicsHull@ item = hulls[i];
+			uint pos = sorted.size();
+			while (pos > 0 && sorted[pos - 1].bounds.min.x > item.bounds.min.x)
+				pos--;
+			sorted.insertAt(pos, item);
+		}
+		hulls = sorted;
+	}
+
 	private bool LayerMatches(const PhysicsBox@ entry, u16 mask) const
+	{
+		return (entry.layer & mask) != 0;
+	}
+
+	private bool LayerMatchesHull(const PhysicsHull@ entry, u16 mask) const
 	{
 		return (entry.layer & mask) != 0;
 	}
@@ -303,6 +547,17 @@ class PhysicsWorld
 				&& point.z >= box.min.z && point.z <= box.max.z)
 				return true;
 		}
+		for (uint i = 0; i < hulls.size(); i++)
+		{
+			PhysicsHull@ entry = hulls[i];
+			if (!LayerMatchesHull(entry, layer_mask)) continue;
+			if (entry.bounds.min.x > point.x) break;
+			if (point.x < entry.bounds.min.x || point.x > entry.bounds.max.x
+				|| point.y < entry.bounds.min.y || point.y > entry.bounds.max.y
+				|| point.z < entry.bounds.min.z || point.z > entry.bounds.max.z)
+				continue;
+			if (PhysHullContains(entry, point)) return true;
+		}
 		return false;
 	}
 
@@ -330,6 +585,26 @@ class PhysicsWorld
 			float t = 0.0f;
 			Vec3f normal;
 			if (!RayAABB(start, end, entry.box, t, normal)) continue;
+			if (best.hit && t >= best.t) continue;
+
+			best.hit = true;
+			best.t = t;
+			best.distance = length * t;
+			best.point = start + delta * t;
+			best.normal = normal;
+			best.box_id = entry.id;
+		}
+
+		for (uint i = 0; i < hulls.size(); i++)
+		{
+			PhysicsHull@ entry = hulls[i];
+			if (entry.bounds.min.x > qmax.x) break;
+			if (!LayerMatchesHull(entry, layer_mask)) continue;
+			if (!BoundsOverlap(entry.bounds, query)) continue;
+
+			float t = 0.0f;
+			Vec3f normal;
+			if (!RayHull(start, end, entry, t, normal)) continue;
 			if (best.hit && t >= best.t) continue;
 
 			best.hit = true;
@@ -426,6 +701,14 @@ class PhysicsWorld
 			if (BoundsOverlap(entry.box, bounds))
 				results.insertLast(entry.id);
 		}
+		for (uint i = 0; i < hulls.size(); i++)
+		{
+			PhysicsHull@ entry = hulls[i];
+			if (entry.bounds.min.x > bounds.max.x) break;
+			if (!LayerMatchesHull(entry, layer_mask)) continue;
+			if (BoundsOverlap(entry.bounds, bounds))
+				results.insertLast(entry.id);
+		}
 		return results;
 	}
 
@@ -443,7 +726,54 @@ class PhysicsWorld
 				return true;
 			}
 		}
+		Vec3f center = (bounds.min + bounds.max) * 0.5f;
+		Vec3f half = (bounds.max - bounds.min) * 0.5f;
+		for (uint i = 0; i < hulls.size(); i++)
+		{
+			PhysicsHull@ entry = hulls[i];
+			if (entry.bounds.min.x > bounds.max.x) break;
+			if (!LayerMatchesHull(entry, layer_mask)) continue;
+			if (!BoundsOverlap(entry.bounds, bounds)) continue;
+			Vec3f normal;
+			float depth;
+			if (PhysicsHullSAT(center, half, entry, normal, depth))
+			{
+				box_id = entry.id;
+				return true;
+			}
+		}
 		box_id = -1;
+		return false;
+	}
+
+	// True when an AABB volume touches any static collider. Used by character
+	// step-up and by game code that needs to probe a placement.
+	bool OverlapsWorld(Vec3f position, Vec3f half_extents,
+		u16 layer_mask = PHYS_LAYER_ALL)
+	{
+		if (position.y - half_extents.y < 0.0f
+			&& (layer_mask & PHYS_LAYER_WORLD) != 0)
+			return true;
+
+		AABB query(position - half_extents, position + half_extents);
+		for (uint i = 0; i < boxes.size(); i++)
+		{
+			PhysicsBox@ entry = boxes[i];
+			if (entry.box.min.x > query.max.x) break;
+			if (!LayerMatches(entry, layer_mask)) continue;
+			if (BoundsOverlap(entry.box, query)) return true;
+		}
+		for (uint i = 0; i < hulls.size(); i++)
+		{
+			PhysicsHull@ entry = hulls[i];
+			if (entry.bounds.min.x > query.max.x) break;
+			if (!LayerMatchesHull(entry, layer_mask)) continue;
+			if (!BoundsOverlap(entry.bounds, query)) continue;
+			Vec3f normal;
+			float depth;
+			if (PhysicsHullSAT(position, half_extents, entry, normal, depth))
+				return true;
+		}
 		return false;
 	}
 
@@ -570,7 +900,106 @@ class PhysicsWorld
 			}
 		}
 
+		// ---- convex brush hulls -------------------------------------------
+		// Boxes above resolve axis-aligned geometry cheaply. Convex hulls are
+		// resolved by minimum translation; iterate so a corner touching two
+		// brushes settles instead of oscillating between them.
+		for (int iter = 0; iter < 4; iter++)
+		{
+			bool touched = false;
+			probe_min = result.position - half_extents;
+			probe_max = result.position + half_extents;
+			AABB query(probe_min, probe_max);
+			for (uint i = 0; i < hulls.size(); i++)
+			{
+				PhysicsHull@ entry = hulls[i];
+				if (entry.bounds.min.x > probe_max.x) break;
+				if (!LayerMatchesHull(entry, layer_mask)) continue;
+				if (!BoundsOverlap(entry.bounds, query)) continue;
+
+				Vec3f normal;
+				float depth;
+				if (!PhysicsHullSAT(result.position, half_extents, entry,
+					normal, depth))
+					continue;
+
+				result.position += normal * (depth + 0.0005f);
+				float vn = PhysDot(result.velocity, normal);
+				if (vn < 0.0f) result.velocity -= normal * vn;
+				if (normal.y > 0.5f) result.grounded = true;
+				touched = true;
+				probe_min = result.position - half_extents;
+				probe_max = result.position + half_extents;
+				query = AABB(probe_min, probe_max);
+			}
+			if (!touched) break;
+		}
+
 		return result;
+	}
+
+	// Character mover with optional stair stepping. If horizontal movement is
+	// blocked while grounded, try the same move raised by step_height, then
+	// drop onto the step and keep the result if it made more progress.
+	PhysicsMoveResult MoveCharacter(Vec3f position, Vec3f velocity,
+		Vec3f half_extents, float dt, float step_height,
+		u16 layer_mask = PHYS_LAYER_ALL)
+	{
+		PhysicsMoveResult result = MoveActor(position, velocity, half_extents,
+			dt, layer_mask);
+		if (step_height <= 0.0f || !result.grounded) return result;
+
+		float requested = Vec3f(velocity.x * dt, 0.0f, velocity.z * dt).Length();
+		if (requested < 0.0001f) return result;
+		float moved = Vec3f(result.position.x - position.x, 0.0f,
+			result.position.z - position.z).Length();
+		if (moved >= requested * 0.5f) return result;
+
+		Vec3f raised = position + Vec3f(0.0f, step_height, 0.0f);
+		if (OverlapsWorld(raised, half_extents, layer_mask)) return result;
+
+		PhysicsMoveResult step = MoveActor(raised,
+			Vec3f(velocity.x, 0.0f, velocity.z), half_extents, dt, layer_mask);
+
+		// Find the highest surface under the raised footprint. Sampling corners
+		// and the centre works for both boxes and convex slope hulls and avoids
+		// SAT choosing a horizontal escape axis for a shallow landing.
+		float ray_start_y = step.position.y - half_extents.y + 0.02f;
+		float ray_end_y = step.position.y - half_extents.y - step_height - 0.05f;
+		float landing_y = -1000000.0f;
+		Vec3f[] samples = {
+			Vec3f(-half_extents.x, 0.0f, -half_extents.z),
+			Vec3f(half_extents.x, 0.0f, -half_extents.z),
+			Vec3f(-half_extents.x, 0.0f, half_extents.z),
+			Vec3f(half_extents.x, 0.0f, half_extents.z),
+			Vec3f(0.0f, 0.0f, 0.0f)
+		};
+		for (uint s = 0; s < samples.size(); s++)
+		{
+			float px = step.position.x + samples[s].x;
+			float pz = step.position.z + samples[s].z;
+			PhysicsHit@ hit = Raycast(Vec3f(px, ray_start_y, pz),
+				Vec3f(px, ray_end_y, pz), layer_mask);
+			if (hit.hit && hit.point.y > landing_y)
+				landing_y = hit.point.y;
+		}
+		if (landing_y < -100000.0f) return result;
+		if (landing_y + half_extents.y < position.y + 0.01f) return result;
+		if (landing_y + half_extents.y > raised.y + 0.01f) return result;
+
+		PhysicsMoveResult drop;
+		drop.position = Vec3f(step.position.x,
+			landing_y + half_extents.y + 0.001f, step.position.z);
+		if (OverlapsWorld(drop.position, half_extents, layer_mask)) return result;
+		drop.velocity = step.velocity;
+		drop.velocity.y = 0.0f;
+		drop.grounded = true;
+
+		float step_moved = Vec3f(drop.position.x - position.x, 0.0f,
+			drop.position.z - position.z).Length();
+		if (step_moved <= moved + 0.01f) return result;
+
+		return drop;
 	}
 };
 

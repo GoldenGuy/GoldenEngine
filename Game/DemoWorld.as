@@ -24,6 +24,13 @@ void ApplyLevelPhysics(LevelData@ level)
 		if (object.kind == "box" || object.kind == "trigger")
 			GetPhysics().AddBox(AABB(object.min, object.max), object.layer);
 	}
+	for (uint i = 0; i < level.hulls.size(); i++)
+	{
+		LevelHull@ hull = level.hulls[i];
+		if (hull is null) continue;
+		GetPhysics().AddHull(hull.vertices, hull.normals, hull.offsets,
+			hull.layer);
+	}
 }
 
 void SpawnLevelWorld(Game@ game, LevelData@ level)

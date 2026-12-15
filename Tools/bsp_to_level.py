@@ -3,7 +3,8 @@
 
 The output is a KAG ConfigFile containing:
   mesh_tri_count / mesh_triN   static world triangles with UVs and vertex colours
-  box_count / boxN_min/max     AABB collision boxes from solid brushes
+  box_count / boxN_min/max     axis-aligned brush collision boxes
+  hull_count / hullN_*         convex collision hulls for slopes/rotated brushes
   spawn_count / spawnN_pos     info_player_start entities
 
 Only static world geometry is converted. Dynamic brushes, entities, props,
@@ -211,7 +212,7 @@ class Transform:
         )
 
 
-def brush_box(brush, bsp, planes, brushsides):
+def brush_geometry(brush, bsp, planes, brushsides):
     firstside, numsides, contents = brush
     if contents != 1:
         return None
@@ -221,7 +222,11 @@ def brush_box(brush, bsp, planes, brushsides):
         if side["bevel"]:
             continue
         plane = planes[side["planenum"]]
-        sides.append((plane[0], plane[1], plane[2], plane[3]))
+        nx, ny, nz, d = plane[0], plane[1], plane[2], plane[3]
+        length = math.sqrt(nx * nx + ny * ny + nz * nz)
+        if length < 1e-6:
+            continue
+        sides.append((nx / length, ny / length, nz / length, d / length))
     if len(sides) < 4:
         return None
 
@@ -264,7 +269,17 @@ def brush_box(brush, bsp, planes, brushsides):
                     points.append(p)
     if not points:
         return None
-    return transform_bounds(points)
+    unique = []
+    seen = set()
+    for p in points:
+        key = (round(p[0], 2), round(p[1], 2), round(p[2], 2))
+        if key in seen:
+            continue
+        seen.add(key)
+        unique.append(p)
+    if len(unique) < 4:
+        return None
+    return unique, sides
 
 
 def parse_entities(text):
@@ -383,12 +398,14 @@ def convert(bsp_path, output_path, scale, max_face_distance):
                               uvs[0], uvs[i], uvs[i + 1], color))
 
     boxes = []
+    hulls = []
     play_lo, play_hi = bounds
     for brush in brushes:
-        box = brush_box(brush, bsp, planes, brushsides)
-        if box is None:
+        geom = brush_geometry(brush, bsp, planes, brushsides)
+        if geom is None:
             continue
-        lo, hi = box
+        points, sides = geom
+        lo, hi = transform_bounds(points)
         # Floor slabs under the level are represented by the implicit ground.
         if hi[2] <= play_lo[2]:
             continue
@@ -397,12 +414,41 @@ def convert(bsp_path, output_path, scale, max_face_distance):
             continue
         if hi[2] > play_hi[2] + 100.0:
             continue
-        a = xf.apply(lo)
-        b = xf.apply(hi)
-        boxes.append((
-            (min(a[0], b[0]), min(a[1], b[1]), min(a[2], b[2])),
-            (max(a[0], b[0]), max(a[1], b[1]), max(a[2], b[2])),
-        ))
+        hull_verts = [xf.apply(p) for p in points]
+        axis_aligned = True
+        for nx, ny, nz, d in sides:
+            if max(abs(nx), abs(ny), abs(nz)) < 0.999 or (
+                    abs(nx) > 0.001 and abs(ny) > 0.001 or
+                    abs(nx) > 0.001 and abs(nz) > 0.001 or
+                    abs(ny) > 0.001 and abs(nz) > 0.001):
+                axis_aligned = False
+                break
+        if axis_aligned:
+            tlo = (
+                min(p[0] for p in hull_verts),
+                min(p[1] for p in hull_verts),
+                min(p[2] for p in hull_verts),
+            )
+            thi = (
+                max(p[0] for p in hull_verts),
+                max(p[1] for p in hull_verts),
+                max(p[2] for p in hull_verts),
+            )
+            boxes.append((tlo, thi))
+            continue
+        hull_planes = []
+        for nx, ny, nz, d in sides:
+            tdx = nx
+            tdy = nz
+            tdz = -ny
+            tdd = scale * (d - nx * xf.cx - nz * xf.min_z - ny * xf.cy)
+            length = math.sqrt(tdx * tdx + tdy * tdy + tdz * tdz)
+            if length < 1e-6:
+                continue
+            hull_planes.append((tdx / length, tdy / length, tdz / length,
+                                tdd / length))
+        if len(hull_planes) >= 4:
+            hulls.append((hull_verts, hull_planes))
 
     spawns = [xf.apply(p) for p in parse_entities(bsp.entities_text())]
     spawns = [(p[0], p[1] + 0.9, p[2]) for p in spawns]
@@ -427,6 +473,17 @@ def convert(bsp_path, output_path, scale, max_face_distance):
         lines.append(f"box{idx}_min=" + ",".join(fnum(v) for v in lo))
         lines.append(f"box{idx}_max=" + ",".join(fnum(v) for v in hi))
         lines.append(f"box{idx}_layer=1")
+    lines.append(f"hull_count={len(hulls)}")
+    for idx, (verts, hull_planes) in enumerate(hulls):
+        vert_text = ";".join(
+            ",".join(f"{v:.4f}" for v in p) for p in verts
+        )
+        plane_text = ";".join(
+            ",".join(f"{v:.4f}" for v in plane) for plane in hull_planes
+        )
+        lines.append(f"hull{idx}_verts=" + vert_text)
+        lines.append(f"hull{idx}_planes=" + plane_text)
+        lines.append(f"hull{idx}_layer=1")
     lines.append(f"spawn_count={len(spawns)}")
     for idx, p in enumerate(spawns):
         lines.append(f"spawn{idx}_pos=" + ",".join(fnum(v) for v in p))
@@ -434,7 +491,7 @@ def convert(bsp_path, output_path, scale, max_face_distance):
     Path(output_path).write_text("\n".join(lines) + "\n", encoding="utf-8")
     print(
         f"wrote {output_path}: faces={len(static_faces)} triangles={len(triangles)} "
-        f"boxes={len(boxes)} spawns={len(spawns)}"
+        f"boxes={len(boxes)} hulls={len(hulls)} spawns={len(spawns)}"
     )
 
 

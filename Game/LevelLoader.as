@@ -5,6 +5,8 @@
 //
 // Supported keys:
 //   box_count, boxN_min=x,y,z, boxN_max=x,y,z, boxN_layer=1 (optional)
+//   hull_count, hullN_verts=x,y,z;..., hullN_planes=nx,ny,nz,d;...,
+//   hullN_layer=1 (optional)
 //   trigger_count, triggerN_min=..., triggerN_max=...
 //   prop_count, propN_pos=x,y,z, propN_name=name (optional)
 //   spinner_count, spinnerN_pos=x,y,z
@@ -21,9 +23,18 @@ class LevelObject
 	string name;
 };
 
+class LevelHull
+{
+	Vec3f[] vertices;
+	Vec3f[] normals;
+	float[] offsets;
+	u16 layer = PHYS_LAYER_WORLD;
+};
+
 class LevelData
 {
 	LevelObject@[] objects;
+	LevelHull@[] hulls;
 	Vec3f[] spawns;
 	Vertex[] mesh_vertices;
 	uint16[] mesh_indices;
@@ -89,6 +100,43 @@ LevelData@ LoadLevelConfig(const string&in path)
 			trigger.layer = PHYS_LAYER_TRIGGER;
 			level.objects.insertLast(trigger);
 		}
+	}
+
+	int hull_count = cfg.read_s32("hull_count", 0);
+	for (int i = 0; i < hull_count; i++)
+	{
+		string verts_key = "hull" + i + "_verts";
+		string planes_key = "hull" + i + "_planes";
+		if (!cfg.exists(verts_key) || !cfg.exists(planes_key)) continue;
+
+		LevelHull@ hull = LevelHull();
+		string[]@ vert_parts = cfg.read_string(verts_key).split(";");
+		for (uint v = 0; v < vert_parts.size(); v++)
+		{
+			Vec3f point;
+			if (ParseVec3Text(vert_parts[v], point))
+				hull.vertices.insertLast(point);
+		}
+
+		string[]@ plane_parts = cfg.read_string(planes_key).split(";");
+		for (uint p = 0; p < plane_parts.size(); p++)
+		{
+			string[]@ parts = plane_parts[p].split(",");
+			if (parts is null || parts.size() != 4) continue;
+			hull.normals.insertLast(Vec3f(float(parseFloat(parts[0])),
+				float(parseFloat(parts[1])), float(parseFloat(parts[2]))));
+			hull.offsets.insertLast(float(parseFloat(parts[3])));
+		}
+		if (hull.vertices.size() < 4
+			|| hull.normals.size() < 4
+			|| hull.normals.size() != hull.offsets.size())
+		{
+			Print("[GE] level: bad hull " + i, PrintColor::RED);
+			continue;
+		}
+		hull.layer = u16(cfg.read_s32("hull" + i + "_layer",
+			int(PHYS_LAYER_WORLD)));
+		level.hulls.insertLast(hull);
 	}
 
 	int prop_count = cfg.read_s32("prop_count", 0);

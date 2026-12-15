@@ -13,6 +13,7 @@ const float PLAYER_GRAVITY = 25.0f;
 const float PLAYER_JUMP_HOLD_GRAVITY = 16.0f;
 const float PLAYER_JUMP_SPEED = 15.0f;
 const float PLAYER_JUMP_CUT = 0.5f;
+const float PLAYER_STEP_HEIGHT = 0.45f;
 
 Vec3f PlayerSpawnPosition(u16 netid)
 {
@@ -66,8 +67,8 @@ PhysicsMoveResult SimulatePlayerMove(Vec3f position, Vec3f velocity,
 	velocity.z = horizontal.z;
 
 	Vec3f half_extents(0.35f, 0.85f, 0.35f);
-	PhysicsMoveResult result = GetPhysics().MoveActor(position, velocity,
-		half_extents, dt, PHYS_LAYER_WORLD);
+	PhysicsMoveResult result = GetPhysics().MoveCharacter(position, velocity,
+		half_extents, dt, PLAYER_STEP_HEIGHT, PHYS_LAYER_WORLD);
 
 	if (jump_held && !jump_was_held && result.grounded)
 	{
