@@ -26,6 +26,11 @@ class DemoGame : Game
 	bool local_alive = true;
 	u16 local_kills = 0;
 	u16 local_deaths = 0;
+	bool local_jump_held = false;
+	float view_bob_phase = 0.0f;
+	float view_bob_step = 0.0f;
+	float view_bob_blend = 0.0f;
+	float strafe_roll = 0.0f;
 
 	void RegisterEntities(EntityRegistry@ registry)
 	{
@@ -83,6 +88,11 @@ class DemoGame : Game
 		local_alive = true;
 		local_kills = 0;
 		local_deaths = 0;
+		local_jump_held = false;
+		view_bob_phase = 0.0f;
+		view_bob_step = 0.0f;
+		view_bob_blend = 0.0f;
+		strafe_roll = 0.0f;
 	}
 
 	Entity@ Create(u16 type)
@@ -126,7 +136,7 @@ class DemoGame : Game
 
 	// Rewind to the authoritative state, then replay every input the server
 	// had not consumed yet. This is what makes prediction converge.
-	void OnLocalState(u32 seq, Vec3f position, float vel_y, bool grounded)
+	void OnLocalState(u32 seq, Vec3f position, Vec3f velocity, bool grounded)
 	{
 		if (!prediction.Acknowledge(seq)) return;
 
@@ -137,8 +147,11 @@ class DemoGame : Game
 		entity.predicted = true;
 		entity.has_interp = false;
 		entity.SetPosition(position);
-		entity.vel_y.Set(vel_y);
+		entity.vel_x.Set(velocity.x);
+		entity.vel_y.Set(velocity.y);
+		entity.vel_z.Set(velocity.z);
 		entity.grounded.Set(grounded);
+		entity.jump_was_held = local_jump_held;
 		entity.health.Set(local_health);
 		entity.alive.Set(local_alive);
 		entity.kills.Set(local_kills);
@@ -149,13 +162,13 @@ class DemoGame : Game
 	}
 
 	bool GetPlayerState(u16 netid, u32&out seq, Vec3f&out position,
-		float&out vel_y, bool&out grounded)
+		Vec3f&out velocity, bool&out grounded)
 	{
 		PlayerEntity@ entity = cast<PlayerEntity>(entities.GetPlayerEntity(netid));
 		if (entity is null) return false;
 		seq = entity.last_input_seq;
 		position = entity.GetPosition();
-		vel_y = entity.vel_y.Get();
+		velocity = Vec3f(entity.vel_x.Get(), entity.vel_y.Get(), entity.vel_z.Get());
 		grounded = entity.grounded.Get();
 		return true;
 	}
@@ -177,6 +190,7 @@ class DemoGame : Game
 		stream.write_bool(entity.alive.Get());
 		stream.write_u16(entity.kills.Get());
 		stream.write_u16(entity.deaths.Get());
+		stream.write_bool(entity.last_input.Has(InputBit::jump));
 	}
 
 	void ReadPlayerState(CBitStream@ stream)
@@ -186,6 +200,7 @@ class DemoGame : Game
 		local_alive = stream.read_bool();
 		local_kills = stream.read_u16();
 		local_deaths = stream.read_u16();
+		local_jump_held = stream.read_bool();
 	}
 
 	void TickServer()
@@ -210,20 +225,57 @@ class DemoGame : Game
 		Entity@ entity = entities.GetPlayerEntity(local_netid);
 		if (entity is null) return;
 
-		float render_tick = GetNetwork().GetRenderTick();
+		PlayerEntity@ player = cast<PlayerEntity>(entity);
+		if (player is null) return;
+
+		float dt = 1.0f / float(getTicksASecond());
+		float hspeed = Maths::Sqrt(player.vel_x.Get() * player.vel_x.Get()
+			+ player.vel_z.Get() * player.vel_z.Get());
+		bool moving = player.alive.Get() && player.grounded.Get() && hspeed > 0.25f;
+		float bob_target = moving
+			? Maths::Min(1.0f, hspeed / PLAYER_WALK_SPEED) : 0.0f;
+		view_bob_blend += (bob_target - view_bob_blend) * 0.18f;
+
+		float bob_rate = local_input.Has(InputBit::sprint) ? 15.0f : 11.0f;
+		float speed_factor = Maths::Min(1.0f, hspeed / PLAYER_WALK_SPEED);
+		view_bob_step = moving
+			? bob_rate * (0.35f + 0.65f * speed_factor) * dt : 0.0f;
+		view_bob_phase += view_bob_step;
+
+		float strafe = (local_input.Has(InputBit::right) ? 1.0f : 0.0f)
+			- (local_input.Has(InputBit::left) ? 1.0f : 0.0f);
+		strafe_roll += (-strafe * 2.4f - strafe_roll) * 0.18f;
+	}
+
+	void UpdateCamera(float render_tick)
+	{
+		CPlayer@ local = getLocalPlayer();
+		if (local is null || !GetNetwork().IsReady()) return;
+
+		u16 local_netid = GetNetwork().GetLocalNetid();
+		if (local_netid == GE_NULL_ID) return;
+		Entity@ entity = entities.GetPlayerEntity(local_netid);
+		if (entity is null) return;
+
+		float yaw = input_controller.yaw * Maths::Pi / 180.0f;
+		float pitch = input_controller.pitch * Maths::Pi / 180.0f;
+		float phase = view_bob_phase - view_bob_step + InterpFactor() * view_bob_step;
+		float bob = view_bob_blend * 0.045f;
+		float bob_y = Maths::Sin(phase * 2.0f) * bob;
+		float bob_x = Maths::Cos(phase) * bob * 0.7f;
+		Vec3f right(Maths::Cos(yaw), 0.0f, -Maths::Sin(yaw));
+
 		camera.position = entity.GetRenderPosition(render_tick)
-			+ Vec3f(0.0f, 1.6f, 0.0f);
+			+ Vec3f(0.0f, 1.6f + bob_y, 0.0f) + right * bob_x;
 		// KAG's Quaternion(roll, pitch, yaw) helper rotates around X, Y, Z.
-		// Camera yaw is around Y, camera pitch around X, so pass (pitch, yaw, 0).
-		camera.angle = Quaternion(
-			input_controller.pitch * Maths::Pi / 180.0f,
-			input_controller.yaw * Maths::Pi / 180.0f,
-			0.0f);
+		// Camera pitch is around X, yaw around Y, so pass (pitch, yaw, roll).
+		camera.angle = Quaternion(pitch, yaw, strafe_roll * Maths::Pi / 180.0f);
 	}
 
 	void Render(float render_tick)
 	{
 		if (getLocalPlayer() is null) return;
+		UpdateCamera(render_tick);
 
 		float[] model;
 		Matrix::MakeIdentity(model);

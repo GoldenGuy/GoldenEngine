@@ -118,10 +118,13 @@ class NetworkClient
 			position.x = stream.read_f32();
 			position.y = stream.read_f32();
 			position.z = stream.read_f32();
-			float vel_y = stream.read_f32();
+			Vec3f velocity;
+			velocity.x = stream.read_f32();
+			velocity.y = stream.read_f32();
+			velocity.z = stream.read_f32();
 			bool grounded = stream.read_bool();
 			game.ReadPlayerState(stream);
-			game.OnLocalState(seq, position, vel_y, grounded);
+			game.OnLocalState(seq, position, velocity, grounded);
 		}
 		else if (cmd == net_cmds.reject)
 		{

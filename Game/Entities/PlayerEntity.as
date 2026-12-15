@@ -3,6 +3,16 @@
 
 const u16 PLAYER_MAX_HEALTH = 100;
 const float PLAYER_RESPAWN_TIME = 2.5f;
+const float PLAYER_WALK_SPEED = 6.0f;
+const float PLAYER_SPRINT_SPEED = 9.0f;
+const float PLAYER_GROUND_ACCEL = 42.0f;
+const float PLAYER_GROUND_DECEL = 50.0f;
+const float PLAYER_AIR_ACCEL = 12.0f;
+const float PLAYER_AIR_DECEL = 4.0f;
+const float PLAYER_GRAVITY = 25.0f;
+const float PLAYER_JUMP_HOLD_GRAVITY = 16.0f;
+const float PLAYER_JUMP_SPEED = 15.0f;
+const float PLAYER_JUMP_CUT = 0.5f;
 
 Vec3f PlayerSpawnPosition(u16 netid)
 {
@@ -13,9 +23,11 @@ Vec3f PlayerSpawnPosition(u16 netid)
 
 // Shared by the authoritative server and the predicting client, so both
 // sides apply exactly the same movement/physics rules.
-PhysicsMoveResult SimulatePlayerMove(Vec3f position, float vel_y, InputState input, float dt)
+PhysicsMoveResult SimulatePlayerMove(Vec3f position, Vec3f velocity,
+	InputState input, bool grounded, bool jump_was_held, float dt)
 {
-	float speed = input.Has(InputBit::sprint) ? 9.0f : 6.0f;
+	float speed = input.Has(InputBit::sprint)
+		? PLAYER_SPRINT_SPEED : PLAYER_WALK_SPEED;
 	float yaw = input.yaw * Maths::Pi / 180.0f;
 	Vec3f forward(Maths::Sin(yaw), 0.0f, Maths::Cos(yaw));
 	Vec3f right(Maths::Cos(yaw), 0.0f, -Maths::Sin(yaw));
@@ -27,16 +39,39 @@ PhysicsMoveResult SimulatePlayerMove(Vec3f position, float vel_y, InputState inp
 	if (input.Has(InputBit::left))    move -= right;
 	if (move.Length() > 0.0f) move.Normalize();
 
-	Vec3f velocity(move.x * speed, vel_y, move.z * speed);
-	velocity.y -= 25.0f * dt;
+	Vec3f wish = move * speed;
+	bool moving = wish.Length() > 0.01f;
+	float accel = grounded
+		? (moving ? PLAYER_GROUND_ACCEL : PLAYER_GROUND_DECEL)
+		: (moving ? PLAYER_AIR_ACCEL : PLAYER_AIR_DECEL);
+
+	Vec3f horizontal(velocity.x, 0.0f, velocity.z);
+	Vec3f delta = wish - horizontal;
+	float max_delta = accel * dt;
+	if (delta.Length() > max_delta)
+	{
+		delta.Normalize();
+		delta *= max_delta;
+	}
+	horizontal += delta;
+
+	bool jump_held = input.Has(InputBit::jump);
+	if (jump_was_held && !jump_held && velocity.y > 0.0f)
+		velocity.y *= PLAYER_JUMP_CUT;
+
+	float gravity = (jump_held && velocity.y > 0.0f)
+		? PLAYER_JUMP_HOLD_GRAVITY : PLAYER_GRAVITY;
+	velocity.y -= gravity * dt;
+	velocity.x = horizontal.x;
+	velocity.z = horizontal.z;
 
 	Vec3f half_extents(0.35f, 0.85f, 0.35f);
 	PhysicsMoveResult result = GetPhysics().MoveActor(position, velocity,
 		half_extents, dt, PHYS_LAYER_WORLD);
 
-	if (input.Has(InputBit::jump) && result.grounded)
+	if (jump_held && !jump_was_held && result.grounded)
 	{
-		result.velocity.y = 15.0f;
+		result.velocity.y = PLAYER_JUMP_SPEED;
 		result.grounded = false;
 	}
 	return result;
@@ -45,6 +80,8 @@ PhysicsMoveResult SimulatePlayerMove(Vec3f position, float vel_y, InputState inp
 class PlayerEntity : Entity
 {
 	NetF32@ vel_y;
+	NetF32@ vel_x;
+	NetF32@ vel_z;
 	NetBool@ grounded;
 	NetU16@ health;
 	NetBool@ alive;
@@ -53,6 +90,7 @@ class PlayerEntity : Entity
 	u32 last_input_seq = 0; // server: last input consumed by TickServer
 	InputState last_input;  // server: last input ticked (not replicated)
 	bool prev_fire1 = false;
+	bool jump_was_held = false;
 	bool fire_pressed = false; // one-tick edge, consumed by DemoGame
 	float respawn_timer = 0.0f; // server only
 
@@ -60,6 +98,10 @@ class PlayerEntity : Entity
 	{
 		@vel_y = NetF32("vel_y");
 		AddField(vel_y);
+		@vel_x = NetF32("vel_x");
+		AddField(vel_x);
+		@vel_z = NetF32("vel_z");
+		AddField(vel_z);
 		@grounded = NetBool("grounded");
 		AddField(grounded);
 		@health = NetU16("health");
@@ -80,11 +122,16 @@ class PlayerEntity : Entity
 	void ApplyInput(InputState input)
 	{
 		float dt = 1.0f / float(getTicksASecond());
-		PhysicsMoveResult result = SimulatePlayerMove(GetPosition(), vel_y.Get(), input, dt);
+		Vec3f velocity(vel_x.Get(), vel_y.Get(), vel_z.Get());
+		PhysicsMoveResult result = SimulatePlayerMove(GetPosition(), velocity,
+			input, grounded.Get(), jump_was_held, dt);
 
 		SetPosition(result.position);
+		vel_x.Set(result.velocity.x);
 		vel_y.Set(result.velocity.y);
+		vel_z.Set(result.velocity.z);
 		grounded.Set(result.grounded);
+		jump_was_held = input.Has(InputBit::jump);
 		SetRotation(Vec3f(0.0f, input.yaw, 0.0f));
 	}
 
@@ -148,7 +195,10 @@ class PlayerEntity : Entity
 		health.Set(PLAYER_MAX_HEALTH);
 		alive.Set(true);
 		grounded.Set(false);
+		vel_x.Set(0.0f);
 		vel_y.Set(0.0f);
+		vel_z.Set(0.0f);
+		jump_was_held = false;
 		prev_fire1 = false;
 		fire_pressed = false;
 		respawn_timer = 0.0f;

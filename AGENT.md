@@ -228,10 +228,10 @@ void RegisterAssetCallbacks(ShaderLibrary@ shaders)  // client, before manifest 
 void UpdateLocalInput()
 void PredictLocalPlayer()          // remote client only
 bool GetPlayerState(u16 netid, u32 &out seq, Vec3f &out position,
-    float &out vel_y, bool &out grounded) // server, generic prediction state
+    Vec3f &out velocity, bool &out grounded) // server, generic prediction state
 void WritePlayerState(u16 netid, CBitStream@ stream) // game-owned packet tail
 void ReadPlayerState(CBitStream@ stream)
-void OnLocalState(u32 seq, Vec3f position, float vel_y, bool grounded) // remote client
+void OnLocalState(u32 seq, Vec3f position, Vec3f velocity, bool grounded) // remote client
 void OnClientReset()               // welcome/resync
 void ResetPlayerInput(u16 netid)   // server resync
 void TickClient()
@@ -311,7 +311,7 @@ and client, the local player is simulated directly. `Network::Attach` uses
 
 Protocol constants and command ids are in `Engine/NetProtocol.as`:
 
-- `GE_PROTOCOL_VERSION = 7`
+- `GE_PROTOCOL_VERSION = 8`
 - `GE_SNAPSHOT_HZ = 30`
 - commands registered through `CRules::addCommandID` with `ge_*` names
 - `GE_MAX_PACKET_BITS`, baseline/snapshot chunk sizes
@@ -751,7 +751,7 @@ Working and user-verified:
   stepping and trigger-layer query support
 - combat: projectile swept hit tests, target health/damage, death/respawn,
   kills/deaths score replicated to the HUD
-- networking hardening: protocol 7 hello carries protocol/schema/netid, server
+- networking hardening: protocol 8 hello carries protocol/schema/netid, server
   rejects mismatches, duplicate/retried hello is handled, late join/resync
   re-baselines, player leave removes the peer/entity, and prediction correction
   packets carry only engine kinematics plus a game-owned state tail
@@ -769,6 +769,11 @@ Working and user-verified:
 - skybox is a real networked entity (`SkyboxEntity`, type 4) with replicated
   bloom radius/threshold/strength and script-facing setters/getters
 - ground is a networked game entity (`GroundEntity`, type 5)
+- player movement uses ground/air acceleration and deceleration, variable jump
+  height (hold Space for a higher jump, release to cut upward velocity), view
+  bobbing driven by horizontal speed, and a strafing camera roll. Prediction
+  state carries full velocity; the game state tail also carries the held jump
+  bit so client replay matches the server's variable jump.
 - no vanilla map/HUD/gameplay
 
 Known limitations / likely next work:

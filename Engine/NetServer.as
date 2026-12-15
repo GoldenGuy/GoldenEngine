@@ -269,9 +269,9 @@ class NetworkServer
 
 			u32 seq;
 			Vec3f position;
-			float vel_y;
+			Vec3f velocity;
 			bool grounded;
-			if (!game.GetPlayerState(peer.netid, seq, position, vel_y, grounded))
+			if (!game.GetPlayerState(peer.netid, seq, position, velocity, grounded))
 				continue;
 			if (seq == 0 || seq <= peer.last_state_seq) continue;
 			peer.last_state_seq = seq;
@@ -283,7 +283,9 @@ class NetworkServer
 			state.write_f32(position.x);
 			state.write_f32(position.y);
 			state.write_f32(position.z);
-			state.write_f32(vel_y);
+			state.write_f32(velocity.x);
+			state.write_f32(velocity.y);
+			state.write_f32(velocity.z);
 			state.write_bool(grounded);
 			game.WritePlayerState(peer.netid, state);
 			SendTo(player, net_cmds.input_state, state);

@@ -47,7 +47,7 @@ class Game : EntityFactory
 	// the per-tick prediction correction packet. Return false if the entity
 	// does not exist.
 	bool GetPlayerState(u16 netid, u32&out seq, Vec3f&out position,
-		float&out vel_y, bool&out grounded)
+		Vec3f&out velocity, bool&out grounded)
 	{
 		return false;
 	}
@@ -58,7 +58,7 @@ class Game : EntityFactory
 	void ReadPlayerState(CBitStream@ stream) {}
 
 	// Remote client: authoritative correction for the local player.
-	void OnLocalState(u32 seq, Vec3f position, float vel_y, bool grounded) {}
+	void OnLocalState(u32 seq, Vec3f position, Vec3f velocity, bool grounded) {}
 
 	// Remote client: welcome/resync received; discard prediction history.
 	void OnClientReset() {}
