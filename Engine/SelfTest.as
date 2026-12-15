@@ -115,6 +115,12 @@ void RunEngineSelfTests()
 		PHYS_LAYER_WORLD);
 	t.Check(stepped.grounded && stepped.position.y > 1.0f
 		&& stepped.position.x > 0.25f, "character steps onto low hull");
+	PhysicsMoveResult diagonal = step_world.MoveCharacter(
+		Vec3f(0.1f, 0.85f, -1.0f), Vec3f(6, -0.1f, 6),
+		Vec3f(0.35f, 0.85f, 0.35f), 1.0f / 30.0f, 0.45f,
+		PHYS_LAYER_WORLD);
+	t.Check(diagonal.grounded && diagonal.position.y > 1.0f,
+		"character steps up while moving diagonally");
 
 	PhysicsWorld ramp_world;
 	Vec3f[] ramp_verts = {
@@ -142,6 +148,45 @@ void RunEngineSelfTests()
 		PHYS_LAYER_WORLD);
 	t.Check(ramp_land.grounded && ramp_land.position.y > 1.0f,
 		"actor lands on slope hull");
+	Vec3f rest_pos = ramp_land.position;
+	Vec3f rest_vel;
+	for (int i = 0; i < 30; i++)
+	{
+		rest_vel.y -= 25.0f / 30.0f;
+		PhysicsMoveResult r = ramp_world.MoveActor(rest_pos, rest_vel,
+			Vec3f(0.35f, 0.85f, 0.35f), 1.0f / 30.0f,
+			PHYS_LAYER_WORLD);
+		rest_pos = r.position;
+		rest_vel = r.velocity;
+	}
+	t.Check(Maths::Abs(rest_pos.x - ramp_land.position.x) < 0.02f,
+		"walkable slope does not slide");
+
+	PhysicsWorld steep_world;
+	Vec3f[] steep_verts = {
+		Vec3f(0, 0, -1), Vec3f(0, 0, 1), Vec3f(1, 0, -1),
+		Vec3f(1, 0, 1), Vec3f(1, 1, -1), Vec3f(1, 1, 1)
+	};
+	Vec3f[] steep_normals = {
+		Vec3f(0, -1, 0), Vec3f(-0.7071f, 0.7071f, 0),
+		Vec3f(-1, 0, 0), Vec3f(1, 0, 0),
+		Vec3f(0, 0, 1), Vec3f(0, 0, -1)
+	};
+	float[] steep_offsets = { 0, 0, 0, 1, 1, 1 };
+	steep_world.AddHull(steep_verts, steep_normals, steep_offsets,
+		PHYS_LAYER_WORLD);
+	Vec3f steep_pos(0.5f, 1.6f, 0.0f);
+	Vec3f steep_vel;
+	for (int i = 0; i < 20; i++)
+	{
+		steep_vel.y -= 25.0f / 30.0f;
+		PhysicsMoveResult r = steep_world.MoveActor(steep_pos, steep_vel,
+			Vec3f(0.35f, 0.85f, 0.35f), 1.0f / 30.0f,
+			PHYS_LAYER_WORLD);
+		steep_pos = r.position;
+		steep_vel = r.velocity;
+	}
+	t.Check(steep_pos.x < 0.45f, "steep slope still slides");
 
 	PhysicsBody@ body = world.AddBody(Vec3f(0.0f, 3.0f, 0.0f),
 		Vec3f(0.5f, 0.5f, 0.5f));

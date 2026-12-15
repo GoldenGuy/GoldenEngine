@@ -11,6 +11,11 @@ const u16 PHYS_LAYER_ACTOR   = 2;
 const u16 PHYS_LAYER_TRIGGER = 4;
 const u16 PHYS_LAYER_ALL     = 0xFFFF;
 
+// Slopes whose surface normal is at least this vertical are treated as
+// walkable: gravity will not make a character slide down them.
+const float PHYS_WALKABLE_SLOPE_DEGREES = 40.0f;
+const float PHYS_WALKABLE_SLOPE_COS = 0.76604444f; // cos(40 degrees)
+
 class PhysicsBox
 {
 	AABB box;
@@ -252,6 +257,7 @@ class PhysicsMoveResult
 	Vec3f position;
 	Vec3f velocity;
 	bool grounded = false;
+	Vec3f ground_normal = Vec3f(0.0f, 1.0f, 0.0f);
 };
 
 // Simple dynamic AABB body. PhysicsWorld::Step applies gravity and resolves it
@@ -788,6 +794,7 @@ class PhysicsWorld
 		result.position = position;
 		result.velocity = velocity;
 		result.grounded = false;
+		result.ground_normal = Vec3f(0.0f, 1.0f, 0.0f);
 
 		// ---- vertical ------------------------------------------------------
 		float start_y = position.y;
@@ -799,6 +806,7 @@ class PhysicsWorld
 			result.position.y = half_extents.y;
 			if (result.velocity.y < 0.0f) result.velocity.y = 0.0f;
 			result.grounded = true;
+			result.ground_normal = Vec3f(0.0f, 1.0f, 0.0f);
 		}
 
 		Vec3f probe_min = result.position - half_extents;
@@ -834,6 +842,7 @@ class PhysicsWorld
 				result.position.y = box.max.y + half_extents.y;
 				if (result.velocity.y < 0.0f) result.velocity.y = 0.0f;
 				result.grounded = true;
+				result.ground_normal = Vec3f(0.0f, 1.0f, 0.0f);
 			}
 			else if (velocity.y > 0.0f
 				&& start_top <= box.min.y + 0.001f
@@ -904,6 +913,8 @@ class PhysicsWorld
 		// Boxes above resolve axis-aligned geometry cheaply. Convex hulls are
 		// resolved by minimum translation; iterate so a corner touching two
 		// brushes settles instead of oscillating between them.
+		Vec3f horizontal_before_hull = Vec3f(result.velocity.x, 0.0f,
+			result.velocity.z);
 		for (int iter = 0; iter < 4; iter++)
 		{
 			bool touched = false;
@@ -923,10 +934,28 @@ class PhysicsWorld
 					normal, depth))
 					continue;
 
-				result.position += normal * (depth + 0.0005f);
-				float vn = PhysDot(result.velocity, normal);
-				if (vn < 0.0f) result.velocity -= normal * vn;
-				if (normal.y > 0.5f) result.grounded = true;
+				if (normal.y >= PHYS_WALKABLE_SLOPE_COS)
+				{
+					// Walkable slope: lift vertically so gravity does not push
+					// the character sideways, and kill the gravity-induced
+					// tangential velocity while preserving movement input.
+					result.position.y += (depth + 0.0005f) / normal.y;
+					result.velocity.x = horizontal_before_hull.x;
+					result.velocity.z = horizontal_before_hull.z;
+					result.velocity.y = 0.0f;
+					result.grounded = true;
+					if (normal.y > result.ground_normal.y)
+						result.ground_normal = normal;
+				}
+				else
+				{
+					result.position += normal * (depth + 0.0005f);
+					float vn = PhysDot(result.velocity, normal);
+					if (vn < 0.0f) result.velocity -= normal * vn;
+					if (normal.y > 0.5f) result.grounded = true;
+					if (normal.y > 0.5f && normal.y > result.ground_normal.y)
+						result.ground_normal = normal;
+				}
 				touched = true;
 				probe_min = result.position - half_extents;
 				probe_max = result.position + half_extents;
@@ -953,7 +982,9 @@ class PhysicsWorld
 		if (requested < 0.0001f) return result;
 		float moved = Vec3f(result.position.x - position.x, 0.0f,
 			result.position.z - position.z).Length();
-		if (moved >= requested * 0.5f) return result;
+		// Do not require a large speed loss: moving diagonally into a step
+		// slides along its face for a while, and must still climb it.
+		if (moved >= requested - 0.001f) return result;
 
 		Vec3f raised = position + Vec3f(0.0f, step_height, 0.0f);
 		if (OverlapsWorld(raised, half_extents, layer_mask)) return result;
@@ -997,7 +1028,18 @@ class PhysicsWorld
 
 		float step_moved = Vec3f(drop.position.x - position.x, 0.0f,
 			drop.position.z - position.z).Length();
-		if (step_moved <= moved + 0.01f) return result;
+		Vec3f requested_dir = Vec3f(velocity.x, 0.0f, velocity.z);
+		if (requested_dir.Length() > 0.0001f)
+			requested_dir.Normalize();
+		Vec3f moved_dir = Vec3f(result.position.x - position.x, 0.0f,
+			result.position.z - position.z);
+		Vec3f step_dir = Vec3f(drop.position.x - position.x, 0.0f,
+			drop.position.z - position.z);
+		float moved_along = PhysDot(moved_dir, requested_dir);
+		float step_along = PhysDot(step_dir, requested_dir);
+		if (step_moved <= moved + 0.01f
+			&& step_along <= moved_along + 0.01f)
+			return result;
 
 		return drop;
 	}
