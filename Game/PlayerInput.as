@@ -2,10 +2,16 @@
 // First-person mouse/keyboard sampling. Keeps focus/cursor handling out of the
 // game class; games can replace this controller without touching DemoGame.
 
+const float MOUSE_DEGREES_PER_PIXEL = 0.15f;
+const float MOUSE_ROTATION_BLEND = 0.55f;
+
 class PlayerInputController
 {
+	float sensitivity = 1.0f;
 	float yaw = 0.0f;
 	float pitch = 0.0f;
+	float target_yaw = 0.0f;
+	float target_pitch = 0.0f;
 
 	Vec2f last_mouse;
 	bool mouse_centered = false;
@@ -50,14 +56,19 @@ class PlayerInputController
 		{
 			dx = mouse.x - last_mouse.x;
 			dy = mouse.y - last_mouse.y;
-			if (dx > 80.0f) dx = 80.0f;
-			if (dx < -80.0f) dx = -80.0f;
-			if (dy > 80.0f) dy = 80.0f;
-			if (dy < -80.0f) dy = -80.0f;
 		}
 
-		yaw += dx * 0.15f;
-		pitch += dy * 0.15f;
+		float degrees = MOUSE_DEGREES_PER_PIXEL * sensitivity;
+		target_yaw += dx * degrees;
+		target_pitch += dy * degrees;
+		if (target_pitch > 89.0f) target_pitch = 89.0f;
+		if (target_pitch < -89.0f) target_pitch = -89.0f;
+
+		// Ease the view toward the accumulated mouse target instead of
+		// stepping straight to it at tick rate. The camera render pass
+		// interpolates these tick samples further.
+		yaw += (target_yaw - yaw) * MOUSE_ROTATION_BLEND;
+		pitch += (target_pitch - pitch) * MOUSE_ROTATION_BLEND;
 		if (pitch > 89.0f) pitch = 89.0f;
 		if (pitch < -89.0f) pitch = -89.0f;
 

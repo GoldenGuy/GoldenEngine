@@ -19,6 +19,7 @@
 
 class DemoGame : Game
 {
+	float mouse_sensitivity = 1.0f;
 	PlayerInputController input_controller;
 	PredictionHistory prediction;
 	Vec3f[] spawn_points;
@@ -128,6 +129,7 @@ class DemoGame : Game
 
 	void UpdateLocalInput()
 	{
+		input_controller.sensitivity = mouse_sensitivity;
 		input_controller.Update(local_input);
 		has_local_input = true;
 	}
