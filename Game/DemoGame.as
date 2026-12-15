@@ -31,6 +31,16 @@ class DemoGame : Game
 	float view_bob_step = 0.0f;
 	float view_bob_blend = 0.0f;
 	float strafe_roll = 0.0f;
+	Vec3f cam_from_pos;
+	Vec3f cam_to_pos;
+	float cam_from_yaw = 0.0f;
+	float cam_to_yaw = 0.0f;
+	float cam_from_pitch = 0.0f;
+	float cam_to_pitch = 0.0f;
+	float cam_from_roll = 0.0f;
+	float cam_to_roll = 0.0f;
+	bool cam_state_ready = false;
+	bool cam_was_alive = false;
 
 	void RegisterEntities(EntityRegistry@ registry)
 	{
@@ -93,6 +103,8 @@ class DemoGame : Game
 		view_bob_step = 0.0f;
 		view_bob_blend = 0.0f;
 		strafe_roll = 0.0f;
+		cam_state_ready = false;
+		cam_was_alive = false;
 	}
 
 	Entity@ Create(u16 type)
@@ -245,6 +257,38 @@ class DemoGame : Game
 		float strafe = (local_input.Has(InputBit::right) ? 1.0f : 0.0f)
 			- (local_input.Has(InputBit::left) ? 1.0f : 0.0f);
 		strafe_roll += (-strafe * 2.4f - strafe_roll) * 0.18f;
+
+		// Prediction runs at the fixed 30 Hz tick. Keep the previous/current
+		// camera state so the view can interpolate at render rate.
+		Vec3f current_pos = player.GetPosition();
+		bool alive = player.alive.Get();
+		bool snapped = !cam_state_ready
+			|| alive != cam_was_alive
+			|| (current_pos - cam_to_pos).Length() > 4.0f;
+		if (snapped)
+		{
+			cam_from_pos = current_pos;
+			cam_to_pos = current_pos;
+			cam_from_yaw = input_controller.yaw;
+			cam_to_yaw = input_controller.yaw;
+			cam_from_pitch = input_controller.pitch;
+			cam_to_pitch = input_controller.pitch;
+			cam_from_roll = strafe_roll;
+			cam_to_roll = strafe_roll;
+			cam_state_ready = true;
+		}
+		else
+		{
+			cam_from_pos = cam_to_pos;
+			cam_to_pos = current_pos;
+			cam_from_yaw = cam_to_yaw;
+			cam_to_yaw = input_controller.yaw;
+			cam_from_pitch = cam_to_pitch;
+			cam_to_pitch = input_controller.pitch;
+			cam_from_roll = cam_to_roll;
+			cam_to_roll = strafe_roll;
+		}
+		cam_was_alive = alive;
 	}
 
 	void UpdateCamera(float render_tick)
@@ -255,21 +299,26 @@ class DemoGame : Game
 		u16 local_netid = GetNetwork().GetLocalNetid();
 		if (local_netid == GE_NULL_ID) return;
 		Entity@ entity = entities.GetPlayerEntity(local_netid);
-		if (entity is null) return;
+		if (entity is null || !cam_state_ready) return;
 
-		float yaw = input_controller.yaw * Maths::Pi / 180.0f;
-		float pitch = input_controller.pitch * Maths::Pi / 180.0f;
+		float alpha = InterpFactor();
+		float yaw_deg = cam_from_yaw + (cam_to_yaw - cam_from_yaw) * alpha;
+		float pitch_deg = cam_from_pitch + (cam_to_pitch - cam_from_pitch) * alpha;
+		float roll_deg = cam_from_roll + (cam_to_roll - cam_from_roll) * alpha;
+		float yaw = yaw_deg * Maths::Pi / 180.0f;
+		float pitch = pitch_deg * Maths::Pi / 180.0f;
 		float phase = view_bob_phase - view_bob_step + InterpFactor() * view_bob_step;
 		float bob = view_bob_blend * 0.045f;
 		float bob_y = Maths::Sin(phase * 2.0f) * bob;
 		float bob_x = Maths::Cos(phase) * bob * 0.7f;
 		Vec3f right(Maths::Cos(yaw), 0.0f, -Maths::Sin(yaw));
 
-		camera.position = entity.GetRenderPosition(render_tick)
+		Vec3f cam_pos = cam_from_pos.Lerp(cam_to_pos, alpha);
+		camera.position = cam_pos
 			+ Vec3f(0.0f, 1.6f + bob_y, 0.0f) + right * bob_x;
 		// KAG's Quaternion(roll, pitch, yaw) helper rotates around X, Y, Z.
 		// Camera pitch is around X, yaw around Y, so pass (pitch, yaw, roll).
-		camera.angle = Quaternion(pitch, yaw, strafe_roll * Maths::Pi / 180.0f);
+		camera.angle = Quaternion(pitch, yaw, roll_deg * Maths::Pi / 180.0f);
 	}
 
 	void Render(float render_tick)
