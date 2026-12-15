@@ -132,6 +132,10 @@ class DemoGame : Game
 
 	void UpdateLocalInput()
 	{
+		CControls@ controls = getControls();
+		if (controls !is null && controls.isKeyJustPressed(KEY_F3))
+			SetShowCollision(!IsShowingCollision());
+
 		input_controller.sensitivity = mouse_sensitivity;
 		input_controller.Update(local_input);
 		has_local_input = true;
@@ -353,6 +357,8 @@ class DemoGame : Game
 		Render::ClearZ();
 		RenderMapMesh();
 		entities.Render(render_tick);
+		if (IsShowingCollision())
+			DrawPhysicsDebug(GetPhysics());
 
 		// Do not leak the 3D camera transform into KAG's 2D HUD layers.
 		Render::SetTransformScreenspace();

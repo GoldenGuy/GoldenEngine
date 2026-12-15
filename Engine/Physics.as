@@ -339,6 +339,7 @@ class PhysicsWorld
 	private PhysicsHull@[] hulls;
 	private PhysicsBody@[] bodies;
 	private int next_id = 1;
+	private uint geometry_revision = 0;
 	Vec3f gravity = Vec3f(0.0f, -25.0f, 0.0f);
 
 	void Clear()
@@ -347,6 +348,7 @@ class PhysicsWorld
 		hulls.resize(0);
 		bodies.resize(0);
 		next_id = 1;
+		geometry_revision++;
 	}
 
 	// Static boxes can also be used as trigger volumes: give them
@@ -454,6 +456,7 @@ class PhysicsWorld
 		next_id++;
 		boxes.insertLast(entry);
 		SortBoxes();
+		geometry_revision++;
 		return entry.id;
 	}
 
@@ -464,6 +467,7 @@ class PhysicsWorld
 			if (boxes[i].id == id)
 			{
 				boxes.removeAt(i);
+				geometry_revision++;
 				return true;
 			}
 		}
@@ -472,6 +476,23 @@ class PhysicsWorld
 
 	uint BoxCount() const { return boxes.size(); }
 	uint HullCount() const { return hulls.size(); }
+	uint BodyCount() const { return bodies.size(); }
+	uint Revision() const { return geometry_revision; }
+	PhysicsBox@ GetBox(uint index) const
+	{
+		if (index >= boxes.size()) return null;
+		return @boxes[index];
+	}
+	PhysicsHull@ GetHull(uint index) const
+	{
+		if (index >= hulls.size()) return null;
+		return @hulls[index];
+	}
+	PhysicsBody@ GetBody(uint index) const
+	{
+		if (index >= bodies.size()) return null;
+		return @bodies[index];
+	}
 
 	// Adds a convex brush hull. Vertices and planes are copied; the caller's
 	// temporary arrays can be released immediately.
@@ -483,6 +504,7 @@ class PhysicsWorld
 		next_id++;
 		hulls.insertLast(entry);
 		SortHulls();
+		geometry_revision++;
 		return entry.id;
 	}
 

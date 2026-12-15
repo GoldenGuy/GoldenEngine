@@ -114,6 +114,12 @@ void BuildDebugCubeMesh(SMesh@ mesh)
 	material.SetFlag(SMaterial::WIREFRAME, true);
 	material.SetFlag(SMaterial::LIGHTING, false);
 	material.SetMaterialType(SMaterial::SOLID);
+	if (g_shaders !is null)
+	{
+		ShaderProgram@ unlit = g_shaders.Get("unlit");
+		if (unlit !is null && unlit.IsValid())
+			material.SetShader(unlit.GetHandle());
+	}
 
 	mesh.Clear();
 	mesh.SetMaterial(material);
@@ -185,8 +191,8 @@ void DrawCube(Vec3f center, Vec3f size, float yaw_deg = 0.0f,
 	DrawMesh(GetCubeMesh(), center, size, yaw_deg, color);
 }
 
-void DrawDebugCube(Vec3f center, Vec3f size)
+void DrawDebugCube(Vec3f center, Vec3f size, SColor color = SColor(0xffffffff))
 {
 	if (g_cube_debug is null) return;
-	DrawMesh(g_cube_debug, center, size);
+	DrawMesh(g_cube_debug, center, size, 0.0f, color);
 }

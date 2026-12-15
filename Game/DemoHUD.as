@@ -17,6 +17,8 @@ void DrawDemoHUD(Game@ game, u32 local_seq, u32 ack_seq, uint history_size)
 	if (GetNetwork().IsClientOnly())
 		ImGui::Text("pred seq " + local_seq + " ack " + ack_seq
 			+ " history " + history_size);
+	ImGui::Text(IsShowingCollision()
+		? "collision hitboxes ON (F3)" : "collision hitboxes OFF (F3)");
 
 	Entity@ local_entity = game.entities.GetPlayerEntity(GetNetwork().GetLocalNetid());
 	if (local_entity !is null)

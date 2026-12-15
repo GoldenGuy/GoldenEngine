@@ -8,6 +8,7 @@
 #include "Shader.as"
 #include "AssetLibrary.as"
 #include "RenderUtil.as"
+#include "PhysicsDebug.as"
 
 #include "NetProtocol.as"
 #include "NetCommon.as"

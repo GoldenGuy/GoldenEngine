@@ -9,6 +9,18 @@ enum PrintColor
 	BLU = 0xFF004BC4
 }
 
+bool g_show_collision = false;
+
+void SetShowCollision(bool show)
+{
+	g_show_collision = show;
+}
+
+bool IsShowingCollision()
+{
+	return g_show_collision;
+}
+
 void S_Print(const string&in text, uint color = PrintColor::WHT)
 {
 	if(isServer())
@@ -31,10 +43,7 @@ void PrintCallStack()
 
 void DrawAABB(AABB box, SColor color)
 {
-	// Debug geometry uses the cached wireframe cube mesh. The mesh is built
-	// once; the per-call colour is kept for API compatibility, while the
-	// shared debug material currently renders white.
 	Vec3f center = (box.min + box.max) * 0.5f;
 	Vec3f size = box.max - box.min;
-	DrawDebugCube(center, size);
+	DrawDebugCube(center, size, color);
 }
