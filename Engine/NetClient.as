@@ -14,6 +14,7 @@ class NetworkClient
 	u32 server_tick = 0;
 	float tick_offset = 0.0f;
 	float interpolation_delay = 1.0f;
+	bool clock_anchored = false;
 
 	u32 last_snapshot_tick = 0;
 	u32 hello_timer = 0;
@@ -59,6 +60,7 @@ class NetworkClient
 			server_tick = tick;
 			interpolation_delay = float(SnapshotIntervalTicks());
 			tick_offset = float(tick) - game.GetLocalRenderTick();
+			clock_anchored = false;
 			welcomed = true;
 			ready = false;
 			last_snapshot_tick = 0;
@@ -88,6 +90,20 @@ class NetworkClient
 			if (tick <= last_snapshot_tick) return;
 			last_snapshot_tick = tick;
 			server_tick = tick;
+
+			// Keep the free-running render clock close to the snapshot stream.
+			// A clock that drifts ahead of the newest snapshot makes players
+			// sit still until the next packet (or makes projectiles extrapolate).
+			float local_render = game.GetLocalRenderTick();
+			float current_render = local_render + tick_offset - interpolation_delay;
+			float target_render = float(tick) - interpolation_delay;
+			float error = current_render - target_render;
+			if (!clock_anchored || error > 1.5f)
+			{
+				tick_offset -= error;
+				clock_anchored = true;
+			}
+
 			ReadSnapshot(stream, tick);
 			SendSnapshotAck(tick);
 		}
