@@ -23,6 +23,8 @@ class DemoGame : Game
 	PlayerInputController input_controller;
 	PredictionHistory prediction;
 	Vec3f[] spawn_points;
+	LevelData@ level_data;
+	SMesh@ map_mesh;
 	u16 local_health = 100;
 	bool local_alive = true;
 	u16 local_kills = 0;
@@ -67,6 +69,7 @@ class DemoGame : Game
 	void OnInit()
 	{
 		LevelData@ level = LoadDemoLevel();
+		@level_data = level;
 		if (level is null)
 			AddFallbackDemoPhysics();
 		else
@@ -338,7 +341,7 @@ class DemoGame : Game
 		Matrix::MakePerspective(projection,
 			Maths::Pi / 180.0f * 90.0f,
 			float(getScreenWidth()) / float(getScreenHeight()),
-			0.01f, 200.0f);
+			0.01f, 500.0f);
 
 		// Background entities set up their own view/depth state. Restore the
 		// world transform and clear depth before drawing the actual scene.
@@ -348,6 +351,7 @@ class DemoGame : Game
 		Render::SetAlphaBlend(false);
 		Render::SetZBuffer(true, true);
 		Render::ClearZ();
+		RenderMapMesh();
 		entities.Render(render_tick);
 
 		// Do not leak the 3D camera transform into KAG's 2D HUD layers.
@@ -355,6 +359,51 @@ class DemoGame : Game
 
 		DrawDemoHUD(this, local_input_seq, prediction.last_acked,
 			prediction.Size());
+	}
+
+	void EnsureMapMesh()
+	{
+		if (map_mesh !is null || level_data is null
+			|| level_data.mesh_vertices.size() == 0)
+			return;
+
+		@map_mesh = SMesh();
+		SMaterial material;
+		material.DisableAllFlags();
+		material.AddTexture("pixel.png", 0);
+		material.SetFlag(SMaterial::COLOR_MASK, true);
+		material.SetFlag(SMaterial::LIGHTING, false);
+		material.SetFlag(SMaterial::ZBUFFER, true);
+		material.SetFlag(SMaterial::ZWRITE_ENABLE, true);
+		material.SetFlag(SMaterial::BACK_FACE_CULLING, false);
+		material.SetFlag(SMaterial::FOG_ENABLE, false);
+		material.SetMaterialType(SMaterial::SOLID);
+		if (g_shaders !is null)
+		{
+			ShaderProgram@ unlit = g_shaders.Get("unlit");
+			if (unlit !is null)
+				material.SetShader(unlit.GetHandle());
+		}
+
+		map_mesh.SetMaterial(material);
+		map_mesh.SetVertex(level_data.mesh_vertices);
+		map_mesh.SetIndices(level_data.mesh_indices);
+		map_mesh.SetDirty(SMesh::VERTEX_INDEX);
+		map_mesh.SetHardwareMapping(SMesh::STATIC);
+		map_mesh.BuildMesh();
+	}
+
+	void RenderMapMesh()
+	{
+		if (level_data is null || level_data.mesh_vertices.size() == 0) return;
+		EnsureMapMesh();
+		if (map_mesh is null) return;
+
+		float[] identity;
+		Matrix::MakeIdentity(identity);
+		Render::SetModelTransform(identity);
+		SetShaderTint(SColor(0xffffffff));
+		map_mesh.RenderMeshWithMaterial();
 	}
 
 	void OnPlayerJoinServer(CPlayer@ player)

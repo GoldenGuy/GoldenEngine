@@ -9,6 +9,7 @@
 //   prop_count, propN_pos=x,y,z, propN_name=name (optional)
 //   spinner_count, spinnerN_pos=x,y,z
 //   spawn_count, spawnN_pos=x,y,z
+//   mesh_tri_count, mesh_triN=x,y,z,u,v,x,y,z,u,v,x,y,z,u,v,rrggbb
 
 class LevelObject
 {
@@ -24,6 +25,8 @@ class LevelData
 {
 	LevelObject@[] objects;
 	Vec3f[] spawns;
+	Vertex[] mesh_vertices;
+	uint16[] mesh_indices;
 };
 
 bool ParseVec3Text(const string&in text, Vec3f&out value)
@@ -124,6 +127,32 @@ LevelData@ LoadLevelConfig(const string&in path)
 		Vec3f pos;
 		if (ParseVec3Text(cfg.read_string(key), pos))
 			level.spawns.insertLast(pos);
+	}
+
+	// Static map geometry is only needed by clients that render the world.
+	int tri_count = cfg.read_s32("mesh_tri_count", 0);
+	if (isClient() && tri_count > 0)
+	{
+		for (int i = 0; i < tri_count; i++)
+		{
+			string text = cfg.read_string("mesh_tri" + i);
+			string[]@ parts = text.split(",");
+			if (parts is null || parts.size() < 16) continue;
+			if (level.mesh_vertices.size() > 65000) break;
+
+			uint base_index = level.mesh_vertices.size();
+			uint color_value = 0xff000000 | uint(parseInt(parts[15], 16));
+			SColor color(color_value);
+			for (int k = 0; k < 3; k++)
+			{
+				int o = k * 5;
+				Vertex v(float(parseFloat(parts[o])), float(parseFloat(parts[o + 1])),
+					float(parseFloat(parts[o + 2])), float(parseFloat(parts[o + 3])),
+					float(parseFloat(parts[o + 4])), color);
+				level.mesh_vertices.insertLast(v);
+				level.mesh_indices.insertLast(uint16(base_index + k));
+			}
+		}
 	}
 
 	return level;

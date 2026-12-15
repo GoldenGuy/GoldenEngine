@@ -1,13 +1,17 @@
 
-// Demo level. Everything is read from Game/Maps/arena.cfg so maps can be
-// changed without editing AngelScript. Physics is loaded on both sides so
-// client prediction sees the same world as the server.
+// Level selection. BSP maps are converted into Game/Maps/<map>/level.cfg by
+// Tools/bsp_to_level.py. Physics is loaded on both sides so client prediction
+// sees the same world as the server.
 
-const string DEMO_LEVEL_PATH = "Game/Maps/arena.cfg";
+const string DEMO_LEVEL_PATH = "Game/Maps/gm_construct/level.cfg";
+const string FALLBACK_LEVEL_PATH = "Game/Maps/arena.cfg";
 
 LevelData@ LoadDemoLevel()
 {
-	return LoadLevelConfig(DEMO_LEVEL_PATH);
+	LevelData@ level = LoadLevelConfig(DEMO_LEVEL_PATH);
+	if (level is null)
+		level = LoadLevelConfig(FALLBACK_LEVEL_PATH);
+	return level;
 }
 
 void ApplyLevelPhysics(LevelData@ level)
@@ -31,7 +35,7 @@ void SpawnLevelWorld(Game@ game, LevelData@ level)
 
 	GroundEntity@ ground = GroundEntity();
 	ground.type = 5;
-	ground.SetPosition(Vec3f(0.0f, -0.5f, 0.0f));
+	ground.SetPosition(Vec3f(0.0f, -0.6f, 0.0f));
 	ground.SetName("ground");
 	game.entities.Add(ground);
 
