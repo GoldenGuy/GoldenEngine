@@ -789,7 +789,19 @@ class PhysicsWorld
 			PhysicsBox@ entry = boxes[i];
 			if (entry.box.min.x > query.max.x) break;
 			if (!LayerMatches(entry, layer_mask)) continue;
-			if (BoundsOverlap(entry.box, query)) return true;
+			// Touching a wall or standing on a floor is contact, not overlap.
+			// A strict overlap threshold keeps the raised step probe valid while
+			// the actor is hugging an AABB wall.
+			const float overlap_eps = 0.001f;
+			float ox = Maths::Min(entry.box.max.x, query.max.x)
+				- Maths::Max(entry.box.min.x, query.min.x);
+			if (ox <= overlap_eps) continue;
+			float oy = Maths::Min(entry.box.max.y, query.max.y)
+				- Maths::Max(entry.box.min.y, query.min.y);
+			if (oy <= overlap_eps) continue;
+			float oz = Maths::Min(entry.box.max.z, query.max.z)
+				- Maths::Max(entry.box.min.z, query.min.z);
+			if (oz > overlap_eps) return true;
 		}
 		for (uint i = 0; i < hulls.size(); i++)
 		{
@@ -799,7 +811,8 @@ class PhysicsWorld
 			if (!BoundsOverlap(entry.bounds, query)) continue;
 			Vec3f normal;
 			float depth;
-			if (PhysicsHullSAT(position, half_extents, entry, normal, depth))
+			if (PhysicsHullSAT(position, half_extents, entry, normal, depth)
+				&& depth > 0.001f)
 				return true;
 		}
 		return false;
@@ -1020,11 +1033,18 @@ class PhysicsWorld
 		float ray_start_y = step.position.y - half_extents.y + 0.02f;
 		float ray_end_y = step.position.y - half_extents.y - step_height - 0.05f;
 		float landing_y = -1000000.0f;
+		// Inset the probes slightly: a corner ray exactly on the face of an
+		// adjacent wall counts as a hit at t=0, which would look like a ledge
+		// above the step and reject an otherwise valid step-up.
+		float probe_x = half_extents.x - 0.02f;
+		float probe_z = half_extents.z - 0.02f;
+		if (probe_x < 0.0f) probe_x = 0.0f;
+		if (probe_z < 0.0f) probe_z = 0.0f;
 		Vec3f[] samples = {
-			Vec3f(-half_extents.x, 0.0f, -half_extents.z),
-			Vec3f(half_extents.x, 0.0f, -half_extents.z),
-			Vec3f(-half_extents.x, 0.0f, half_extents.z),
-			Vec3f(half_extents.x, 0.0f, half_extents.z),
+			Vec3f(-probe_x, 0.0f, -probe_z),
+			Vec3f(probe_x, 0.0f, -probe_z),
+			Vec3f(-probe_x, 0.0f, probe_z),
+			Vec3f(probe_x, 0.0f, probe_z),
 			Vec3f(0.0f, 0.0f, 0.0f)
 		};
 		for (uint s = 0; s < samples.size(); s++)

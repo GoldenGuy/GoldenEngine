@@ -127,9 +127,13 @@ void RunEngineSelfTests()
 	// step-up check must accept a landing that is essentially level.
 	step_world.AddBox(AABB(Vec3f(-2.0f, -0.5f, -1.0f),
 		Vec3f(0.5f, 0.2f, 1.0f)), PHYS_LAYER_WORLD);
+	// A wall touching the actor's side must not count as an overlap while the
+	// step probe is raised. The actor hugs this wall for the whole crossing.
+	step_world.AddBox(AABB(Vec3f(-2.0f, 0.2f, 0.35f),
+		Vec3f(2.0f, 2.5f, 0.65f)), PHYS_LAYER_WORLD);
 	Vec3f seam_pos(1.2f, 1.05f, 0.0f);
 	Vec3f seam_vel(-6.0f, 0.0f, 0.0f);
-	for (int i = 0; i < 45; i++)
+	for (int i = 0; i < 12; i++)
 	{
 		seam_vel.x = -6.0f;
 		seam_vel.y -= 25.0f / 30.0f;
