@@ -122,6 +122,25 @@ void RunEngineSelfTests()
 	t.Check(diagonal.grounded && diagonal.position.y > 1.0f,
 		"character steps up while moving diagonally");
 
+	// Crossing from a hull onto an equal-height AABB must not snag on the seam.
+	// The hull support keeps the actor a fraction above the surface, so the
+	// step-up check must accept a landing that is essentially level.
+	step_world.AddBox(AABB(Vec3f(-2.0f, -0.5f, -1.0f),
+		Vec3f(0.5f, 0.2f, 1.0f)), PHYS_LAYER_WORLD);
+	Vec3f seam_pos(1.2f, 1.05f, 0.0f);
+	Vec3f seam_vel(-6.0f, 0.0f, 0.0f);
+	for (int i = 0; i < 45; i++)
+	{
+		seam_vel.x = -6.0f;
+		seam_vel.y -= 25.0f / 30.0f;
+		PhysicsMoveResult r = step_world.MoveCharacter(seam_pos, seam_vel,
+			Vec3f(0.35f, 0.85f, 0.35f), 1.0f / 30.0f, 0.45f,
+			PHYS_LAYER_WORLD);
+		seam_pos = r.position;
+		seam_vel = r.velocity;
+	}
+	t.Check(seam_pos.x < 0.0f, "character crosses hull-to-box seam");
+
 	PhysicsWorld ramp_world;
 	Vec3f[] ramp_verts = {
 		Vec3f(0, 0, -1), Vec3f(0, 0, 1), Vec3f(2, 0, -1),

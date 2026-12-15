@@ -1037,7 +1037,10 @@ class PhysicsWorld
 				landing_y = hit.point.y;
 		}
 		if (landing_y < -100000.0f) return result;
-		if (landing_y + half_extents.y < position.y + 0.01f) return result;
+		// Allow a level landing: hull support keeps the actor a fraction above
+		// the surface, so crossing onto an equal-height box would otherwise be
+		// rejected as "not a step" and snag at the seam.
+		if (landing_y + half_extents.y < position.y - 0.02f) return result;
 		if (landing_y + half_extents.y > raised.y + 0.01f) return result;
 
 		PhysicsMoveResult drop;
