@@ -3,7 +3,7 @@
 // game class; games can replace this controller without touching DemoGame.
 
 const float MOUSE_DEGREES_PER_PIXEL = 0.15f;
-const float MOUSE_ROTATION_BLEND = 0.55f;
+const float MOUSE_ROTATION_BLEND = 0.85f;
 
 class PlayerInputController
 {
