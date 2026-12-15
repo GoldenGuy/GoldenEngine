@@ -98,10 +98,19 @@ class NetworkClient
 			float current_render = local_render + tick_offset - interpolation_delay;
 			float target_render = float(tick) - interpolation_delay;
 			float error = current_render - target_render;
-			if (!clock_anchored || error > 1.5f)
+			float abs_error = error < 0.0f ? -error : error;
+			if (!clock_anchored || abs_error > 0.5f)
 			{
 				tick_offset -= error;
 				clock_anchored = true;
+			}
+			else if (abs_error > 0.02f)
+			{
+				// Track the snapshot timeline in both directions. If the render
+				// clock drifts ahead of the newest snapshot, interpolation clamps
+				// and moving entities freeze between packets; if it falls behind,
+				// remote entities render increasingly old snapshots.
+				tick_offset -= error * 0.25f;
 			}
 
 			ReadSnapshot(stream, tick);
