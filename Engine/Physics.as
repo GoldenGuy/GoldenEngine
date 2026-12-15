@@ -19,7 +19,10 @@ class PhysicsBox
 
 	PhysicsBox(AABB _box, u16 _layer, int _id)
 	{
-		box = _box;
+		// AABB is a reference type. Copy the values into a new AABB owned by
+		// this box; storing _box directly would alias the caller's temporary.
+		box = AABB(Vec3f(_box.min.x, _box.min.y, _box.min.z),
+			Vec3f(_box.max.x, _box.max.y, _box.max.z));
 		layer = _layer;
 		id = _id;
 	}
@@ -253,20 +256,21 @@ class PhysicsWorld
 	uint BoxCount() const { return boxes.size(); }
 
 	// Sweep-and-prune on the X axis. Boxes stay sorted by min.x so queries can
-	// stop as soon as a box starts to the right of the query.
+	// stop as soon as a box starts to the right of the query. Build a fresh
+	// array: KAG's script VM makes a local handle alias an array slot, so
+	// in-place shifts/swaps of handle arrays duplicate entries and drop boxes.
 	private void SortBoxes()
 	{
-		for (uint i = 1; i < boxes.size(); i++)
+		PhysicsBox@[] sorted;
+		for (uint i = 0; i < boxes.size(); i++)
 		{
-			PhysicsBox@ entry = boxes[i];
-			int j = int(i) - 1;
-			while (j >= 0 && boxes[j].box.min.x > entry.box.min.x)
-			{
-				boxes[j + 1] = boxes[j];
-				j--;
-			}
-			boxes[j + 1] = entry;
+			PhysicsBox@ item = boxes[i];
+			uint pos = sorted.size();
+			while (pos > 0 && sorted[pos - 1].box.min.x > item.box.min.x)
+				pos--;
+			sorted.insertAt(pos, item);
 		}
+		boxes = sorted;
 	}
 
 	private bool LayerMatches(const PhysicsBox@ entry, u16 mask) const
