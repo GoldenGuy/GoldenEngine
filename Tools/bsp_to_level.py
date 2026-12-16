@@ -6,9 +6,14 @@ The output is a KAG ConfigFile containing:
   box_count / boxN_min/max     axis-aligned brush collision boxes
   hull_count / hullN_*         convex collision hulls for slopes/rotated brushes
   spawn_count / spawnN_pos     info_player_start entities
+  lightmap_file                path to the generated lightmap atlas (if any)
 
-Only static world geometry is converted. Dynamic brushes, entities, props,
-displacements, VTF materials and Source entity I/O are intentionally not handled.
+The baked style-0 lightmaps are decoded from the BSP lighting lump and packed
+into lightmap.png next to the level config. Its UVs become the mesh UVs and the
+vertex colours carry the unshaded material base colours; the `unlit` shader
+multiplies both. Only static world geometry is converted. Dynamic brushes,
+entities, props, displacements, VTF materials and Source entity I/O are
+intentionally not handled.
 """
 
 from __future__ import annotations
@@ -18,6 +23,7 @@ import math
 import re
 import statistics
 import struct
+import zlib
 from pathlib import Path
 
 
@@ -27,6 +33,7 @@ LUMP_TEXDATA = 2
 LUMP_VERTICES = 3
 LUMP_TEXINFO = 6
 LUMP_FACES = 7
+LUMP_LIGHTING = 8
 LUMP_EDGES = 12
 LUMP_SURFEDGES = 13
 LUMP_MODELS = 14
@@ -59,6 +66,10 @@ class Bsp:
             planenum, side, on_node, firstedge, numedges, texinfo, dispinfo = (
                 struct.unpack_from("<HBBiHhh", lump, i)
             )
+            styles = struct.unpack_from("<4B", lump, i + 16)
+            lightofs = struct.unpack_from("<i", lump, i + 20)[0]
+            lm_mins = struct.unpack_from("<2i", lump, i + 28)
+            lm_size = struct.unpack_from("<2i", lump, i + 36)
             result.append({
                 "planenum": planenum,
                 "side": side,
@@ -66,6 +77,10 @@ class Bsp:
                 "numedges": numedges,
                 "texinfo": texinfo,
                 "dispinfo": dispinfo,
+                "styles": styles,
+                "lightofs": lightofs,
+                "lm_mins": lm_mins,
+                "lm_size": lm_size,
             })
         return result
 
@@ -90,8 +105,10 @@ class Bsp:
         result = []
         for i in range(0, len(lump), 72):
             vecs = struct.unpack_from("<8f", lump, i)
+            lightmap_vecs = struct.unpack_from("<8f", lump, i + 32)
             flags, texdata = struct.unpack_from("<ii", lump, i + 64)
-            result.append({"vecs": vecs, "flags": flags, "texdata": texdata})
+            result.append({"vecs": vecs, "lightmap_vecs": lightmap_vecs,
+                           "flags": flags, "texdata": texdata})
         return result
 
     def texdatas(self):
@@ -171,6 +188,111 @@ def face_uvs(face, bsp, texinfos, texdatas, names, positions):
         v = (p[0] * vvec[0] + p[1] * vvec[1] + p[2] * vvec[2] + vvec[3]) / h
         uvs.append((u, v))
     return name, uvs
+
+
+def extract_lightmap(face, texinfos, lighting):
+    """Return the base (style 0) lightmap as RGB bytes, or None."""
+    if face["styles"][0] != 0 or face["lightofs"] < 0:
+        return None
+    w = face["lm_size"][0] + 1
+    h = face["lm_size"][1] + 1
+    if w <= 0 or h <= 0 or w > 2048 or h > 2048:
+        return None
+    start = face["lightofs"]
+    if start + w * h * 4 > len(lighting):
+        return None
+
+    rgb = bytearray(w * h * 3)
+    for i in range(w * h):
+        r, g, b, exponent = lighting[start + i * 4:start + i * 4 + 4]
+        if exponent > 127:
+            exponent -= 256
+        scale = 2.0 ** exponent
+        for channel, value in enumerate((r, g, b)):
+            linear = min(1.0, (value / 255.0) * scale)
+            # Linear radiance with a little ambient so pure-black luxels do not
+            # turn normal building walls into black holes in the LDR renderer.
+            value_out = min(1.0, 0.03 + linear * 1.25)
+            rgb[i * 3 + channel] = max(0, min(255, int(round(value_out * 255.0))))
+    return {"width": w, "height": h, "rgb": bytes(rgb)}
+
+
+def lightmap_uvs(face, texinfo, positions):
+    lm = texinfo["lightmap_vecs"]
+    w = face["lm_size"][0] + 1
+    h = face["lm_size"][1] + 1
+    mins = face["lm_mins"]
+    result = []
+    for p in positions:
+        s = p[0] * lm[0] + p[1] * lm[1] + p[2] * lm[2] + lm[3]
+        t = p[0] * lm[4] + p[1] * lm[5] + p[2] * lm[6] + lm[7]
+        u = (s - mins[0] + 0.5) / w
+        v = (t - mins[1] + 0.5) / h
+        result.append((u, v))
+    return result
+
+
+def next_power_of_two(value):
+    result = 1
+    while result < value:
+        result *= 2
+    return result
+
+
+def pack_lightmaps(faces, atlas_width=2048):
+    """Pack each static face's lightmap into one atlas. Returns None if none."""
+    entries = [f for f in faces if f.get("lightmap") is not None]
+    if not entries:
+        return None
+
+    # Reserve (0, 0) as an opaque white texel for faces without baked light.
+    x = 1
+    y = 0
+    row_height = 0
+    for face in sorted(entries, key=lambda f: -f["lightmap"]["height"]):
+        lm = face["lightmap"]
+        if x + lm["width"] + 1 > atlas_width:
+            x = 1
+            y += row_height + 1
+            row_height = 0
+        face["atlas_rect"] = (x, y)
+        x += lm["width"] + 1
+        row_height = max(row_height, lm["height"])
+
+    atlas_height = next_power_of_two(max(16, y + row_height + 1))
+    atlas = bytearray(atlas_width * atlas_height * 3)
+    atlas[0:3] = b"\xff\xff\xff"
+    for face in entries:
+        lm = face["lightmap"]
+        rect_x, rect_y = face["atlas_rect"]
+        w = lm["width"]
+        for row in range(lm["height"]):
+            src = row * w * 3
+            dst = ((rect_y + row) * atlas_width + rect_x) * 3
+            atlas[dst:dst + w * 3] = lm["rgb"][src:src + w * 3]
+    return {
+        "width": atlas_width,
+        "height": atlas_height,
+        "rgb": bytes(atlas),
+        "white_uv": (0.5 / atlas_width, 0.5 / atlas_height),
+    }
+
+
+def write_png(path, width, height, rgb):
+    def chunk(kind, payload):
+        return (struct.pack(">I", len(payload)) + kind + payload
+                + struct.pack(">I", zlib.crc32(kind + payload) & 0xFFFFFFFF))
+
+    stride = width * 3
+    raw = bytearray()
+    for row in range(height):
+        raw.append(0)
+        raw.extend(rgb[row * stride:(row + 1) * stride])
+    header = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    png = (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header)
+           + chunk(b"IDAT", zlib.compress(bytes(raw), 9))
+           + chunk(b"IEND", b""))
+    Path(path).write_bytes(png)
 
 
 def is_skipped_texture(name: str) -> bool:
@@ -348,6 +470,7 @@ def convert(bsp_path, output_path, scale, max_face_distance):
     names = bsp.texture_names()
     models = bsp.models()
     faces = bsp.faces()
+    lighting = bsp.lump(LUMP_LIGHTING)
     brushes = bsp.brushes()
     brushsides = bsp.brushsides()
 
@@ -363,6 +486,7 @@ def convert(bsp_path, output_path, scale, max_face_distance):
         if is_skipped_texture(name):
             continue
         center = tuple(sum(p[i] for p in positions) / len(positions) for i in range(3))
+        lm = extract_lightmap(face, texinfos, lighting)
         raw_faces.append({
             "positions": positions,
             "uvs": uvs,
@@ -371,6 +495,9 @@ def convert(bsp_path, output_path, scale, max_face_distance):
             "planenum": face["planenum"],
             "side": face["side"],
             "numedges": face["numedges"],
+            "lightmap": lm,
+            "lightmap_uvs": lightmap_uvs(face, texinfos[face["texinfo"]],
+                                         positions) if lm is not None else None,
         })
 
     median = median_centroid([f["center"] for f in raw_faces])
@@ -387,12 +514,30 @@ def convert(bsp_path, output_path, scale, max_face_distance):
     bounds = transform_bounds(all_points)
     xf = Transform(bounds, scale)
 
+    atlas = pack_lightmaps(static_faces)
     triangles = []
     for f in static_faces:
         normal = planes[f["planenum"]][0:3]
-        color = shade_color(f["texture"], normal)
         pts = [xf.apply(p) for p in f["positions"]]
-        uvs = f["uvs"]
+        lm = f["lightmap"]
+        if atlas is not None and lm is not None:
+            color = material_base_color(f["texture"])
+            rect_x, rect_y = f["atlas_rect"]
+            aw, ah = atlas["width"], atlas["height"]
+            uvs = []
+            for u, v in f["lightmap_uvs"]:
+                u = max(0.5 / lm["width"],
+                        min(1.0 - 0.5 / lm["width"], u))
+                v = max(0.5 / lm["height"],
+                        min(1.0 - 0.5 / lm["height"], v))
+                uvs.append(((rect_x + u * lm["width"]) / aw,
+                            (rect_y + v * lm["height"]) / ah))
+        elif atlas is not None:
+            color = shade_color(f["texture"], normal)
+            uvs = [atlas["white_uv"]] * len(pts)
+        else:
+            color = shade_color(f["texture"], normal)
+            uvs = f["uvs"]
         for i in range(1, len(pts) - 1):
             triangles.append((pts[0], pts[i], pts[i + 1],
                               uvs[0], uvs[i], uvs[i + 1], color))
@@ -461,6 +606,8 @@ def convert(bsp_path, output_path, scale, max_face_distance):
         f"// scale={scale}, static_faces={len(static_faces)}, triangles={len(triangles)}",
         f"mesh_tri_count={len(triangles)}",
     ]
+    if atlas is not None:
+        lines.append("lightmap_file=lightmap.png")
     for idx, (a, b, c, ua, ub, uc, color) in enumerate(triangles):
         parts = []
         for p, uv in ((a, ua), (b, ub), (c, uc)):
@@ -489,9 +636,13 @@ def convert(bsp_path, output_path, scale, max_face_distance):
         lines.append(f"spawn{idx}_pos=" + ",".join(fnum(v) for v in p))
 
     Path(output_path).write_text("\n".join(lines) + "\n", encoding="utf-8")
+    if atlas is not None:
+        write_png(Path(output_path).parent / "lightmap.png",
+                  atlas["width"], atlas["height"], atlas["rgb"])
     print(
         f"wrote {output_path}: faces={len(static_faces)} triangles={len(triangles)} "
-        f"boxes={len(boxes)} hulls={len(hulls)} spawns={len(spawns)}"
+        f"boxes={len(boxes)} hulls={len(hulls)} spawns={len(spawns)} "
+        f"lightmap={'%dx%d' % (atlas['width'], atlas['height']) if atlas else 'none'}"
     )
 
 

@@ -12,6 +12,7 @@
 //   spinner_count, spinnerN_pos=x,y,z
 //   spawn_count, spawnN_pos=x,y,z
 //   mesh_tri_count, mesh_triN=x,y,z,u,v,x,y,z,u,v,x,y,z,u,v,rrggbb
+//   lightmap_file=lightmap.png (optional, path relative to the level folder)
 
 class LevelObject
 {
@@ -38,6 +39,8 @@ class LevelData
 	Vec3f[] spawns;
 	Vertex[] mesh_vertices;
 	uint16[] mesh_indices;
+	string lightmap_file;
+	string lightmap_path;
 };
 
 bool ParseVec3Text(const string&in text, Vec3f&out value)
@@ -179,6 +182,7 @@ LevelData@ LoadLevelConfig(const string&in path)
 
 	// Static map geometry is only needed by clients that render the world.
 	int tri_count = cfg.read_s32("mesh_tri_count", 0);
+	level.lightmap_file = cfg.read_string("lightmap_file", "");
 	if (isClient() && tri_count > 0)
 	{
 		for (int i = 0; i < tri_count; i++)

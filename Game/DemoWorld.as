@@ -4,6 +4,7 @@
 // sees the same world as the server.
 
 const string DEMO_LEVEL_PATH = "Game/Maps/gm_construct/level.cfg";
+const string DEMO_LEVEL_DIR = "Game/Maps/gm_construct/";
 const string FALLBACK_LEVEL_PATH = "Game/Maps/arena.cfg";
 
 LevelData@ LoadDemoLevel()
@@ -11,6 +12,8 @@ LevelData@ LoadDemoLevel()
 	LevelData@ level = LoadLevelConfig(DEMO_LEVEL_PATH);
 	if (level is null)
 		level = LoadLevelConfig(FALLBACK_LEVEL_PATH);
+	else if (level !is null && !level.lightmap_file.empty())
+		level.lightmap_path = DEMO_LEVEL_DIR + level.lightmap_file;
 	return level;
 }
 

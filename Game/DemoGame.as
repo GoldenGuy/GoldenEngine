@@ -376,7 +376,16 @@ class DemoGame : Game
 		@map_mesh = SMesh();
 		SMaterial material;
 		material.DisableAllFlags();
-		material.AddTexture("pixel.png", 0);
+		bool has_lightmap = false;
+		if (level_data.lightmap_path.size() > 0
+			&& Texture::createFromFile("goldenengine_level_lightmap",
+				level_data.lightmap_path))
+		{
+			material.AddTexture("goldenengine_level_lightmap", 0);
+			has_lightmap = true;
+		}
+		if (!has_lightmap)
+			material.AddTexture("pixel.png", 0);
 		material.SetFlag(SMaterial::COLOR_MASK, true);
 		material.SetFlag(SMaterial::LIGHTING, false);
 		material.SetFlag(SMaterial::ZBUFFER, true);
