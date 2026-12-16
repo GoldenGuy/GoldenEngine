@@ -1019,7 +1019,7 @@ class PhysicsWorld
 			result.position.z - position.z).Length();
 		// Do not require a large speed loss: moving diagonally into a step
 		// slides along its face for a while, and must still climb it.
-		if (moved >= requested - 0.001f) return result;
+		if (moved >= requested - 0.00001f) return result;
 
 		Vec3f raised = position + Vec3f(0.0f, step_height, 0.0f);
 		if (OverlapsWorld(raised, half_extents, layer_mask)) return result;
@@ -1082,8 +1082,8 @@ class PhysicsWorld
 			drop.position.z - position.z);
 		float moved_along = PhysDot(moved_dir, requested_dir);
 		float step_along = PhysDot(step_dir, requested_dir);
-		if (step_moved <= moved + 0.01f
-			&& step_along <= moved_along + 0.01f)
+		if (step_moved <= moved + 0.0001f
+			&& step_along <= moved_along + 0.0001f)
 			return result;
 
 		return drop;

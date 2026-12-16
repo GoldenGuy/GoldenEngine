@@ -145,6 +145,23 @@ void RunEngineSelfTests()
 	}
 	t.Check(seam_pos.x < 0.0f, "character crosses hull-to-box seam");
 
+	// The same crossing at a very low speed: the blocked fraction of a tick is
+	// only a fraction of a millimetre, so step checks must not use centimetre
+	// tolerances or they will skip the step entirely.
+	Vec3f slow_pos(0.85f, 1.05f, 0.0f);
+	Vec3f slow_vel(-0.2f, 0.0f, 0.0f);
+	for (int i = 0; i < 60; i++)
+	{
+		slow_vel.x = -0.2f;
+		slow_vel.y -= 25.0f / 30.0f;
+		PhysicsMoveResult r = step_world.MoveCharacter(slow_pos, slow_vel,
+			Vec3f(0.35f, 0.85f, 0.35f), 1.0f / 30.0f, 0.45f,
+			PHYS_LAYER_WORLD);
+		slow_pos = r.position;
+		slow_vel = r.velocity;
+	}
+	t.Check(slow_pos.x < 0.65f, "character crosses hull-to-box seam at low speed");
+
 	PhysicsWorld ramp_world;
 	Vec3f[] ramp_verts = {
 		Vec3f(0, 0, -1), Vec3f(0, 0, 1), Vec3f(2, 0, -1),
