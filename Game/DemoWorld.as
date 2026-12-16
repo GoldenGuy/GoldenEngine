@@ -3,8 +3,8 @@
 // Tools/bsp_to_level.py. Physics is loaded on both sides so client prediction
 // sees the same world as the server.
 
-const string DEMO_LEVEL_PATH = "Game/Maps/gm_construct/level.cfg";
-const string DEMO_LEVEL_DIR = "Game/Maps/gm_construct/";
+const string DEMO_LEVEL_PATH = "Game/Maps/gm_construct_13_v3/level.cfg";
+const string DEMO_LEVEL_DIR = "Game/Maps/gm_construct_13_v3/";
 const string FALLBACK_LEVEL_PATH = "Game/Maps/arena.cfg";
 
 LevelData@ LoadDemoLevel()
