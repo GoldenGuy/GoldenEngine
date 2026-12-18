@@ -614,9 +614,10 @@ def convert(bsp_path, output_path, scale):
                               uvs[0], uvs[i], uvs[i + 1], color))
 
     # Source displacements are tessellated from the four corners of their
-    # owning brush face. Axis 0 walks corner 0 -> corner 1; axis 1 walks
-    # corner 0 -> corner 3. Texture and lightmap coordinates are evaluated on
-    # the *flat* grid (the runtime displacement is added afterwards).
+    # owning brush face, rotated so that disp startPosition is corner 0.
+    # Axis 0 walks corner 0 -> corner 1; axis 1 walks corner 0 -> corner 3.
+    # Texture and lightmap coordinates are evaluated on the *flat* grid (the
+    # runtime displacement is added afterwards).
     terrain_vertices = []
     terrain_triangles = []
     for f in terrain_faces:
@@ -628,7 +629,12 @@ def convert(bsp_path, output_path, scale):
             raise ValueError("displacement vertex range is out of bounds")
 
         count = (1 << power) + 1
-        p0, p1, p2, p3 = f["positions"][0:4]
+        corners = f["positions"][0:4]
+        start_index = min(
+            range(4),
+            key=lambda k: sum((corners[k][a] - start[a]) ** 2 for a in range(3)),
+        )
+        p0, p1, p2, p3 = corners[start_index:] + corners[:start_index]
         info = texinfos[f["face"]["texinfo"]]
         texture, flat_positions, material_uvs = [], [], []
         for i in range(count):
