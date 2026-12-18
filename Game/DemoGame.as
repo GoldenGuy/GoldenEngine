@@ -68,12 +68,6 @@ class DemoGame : Game
 
 	void OnInit()
 	{
-		// Fixed viewpoint for comparing lightmap seam fixes.
-		input_controller.yaw = 180.0f;
-		input_controller.target_yaw = 180.0f;
-		input_controller.pitch = 25.0f;
-		input_controller.target_pitch = 25.0f;
-
 		LevelData@ level = LoadDemoLevel();
 		@level_data = level;
 		if (level is null)
@@ -468,6 +462,8 @@ class DemoGame : Game
 		PlayerEntity@ entity = PlayerEntity();
 		entity.owner_netid = netid;
 		Vec3f spawn = PlayerSpawnPosition(netid);
+		if (spawn_points.size() > 0)
+			spawn = spawn_points[0] + Vec3f(float(int(netid) - 1) * 0.8f, 0.0f, 0.0f);
 		entity.SetPosition(spawn);
 		entity.SetName(player.getUsername());
 		entities.Add(entity);

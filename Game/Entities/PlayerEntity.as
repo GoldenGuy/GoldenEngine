@@ -17,8 +17,9 @@ const float PLAYER_STEP_HEIGHT = 0.45f;
 
 Vec3f PlayerSpawnPosition(u16 netid)
 {
-	// Fixed viewpoint for comparing lightmap seam fixes.
-	return Vec3f(83.4f, 21.4f, -31.0f);
+	// Small deterministic spread so simultaneous respawns do not stack.
+	float x = float(int(netid % 5) - 2) * 2.0f;
+	return Vec3f(x, 2.0f, 0.0f);
 }
 
 // Shared by the authoritative server and the predicting client, so both
