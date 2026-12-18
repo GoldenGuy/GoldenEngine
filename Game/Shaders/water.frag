@@ -46,17 +46,57 @@ vec2 skyDirectionUV(vec3 d)
 		0.83333333 + 0.16666667 * d.x / a.y), 0.375, 0.83333333);
 }
 
-// Three low-amplitude, slowly travelling sine waves. Slopes stay small
-// (calm ripples, not choppy geometry) and the analytic gradient tilts the
-// reflection normal without needing a normal-map texture.
+// Smooth, non-periodic value noise. The water normal is built from a slowly
+// domain-warped fBm of these cells instead of summing a few plane waves,
+// which otherwise leaves a visible repeating lattice in the reflection.
+float waterHash(vec2 p)
+{
+	vec3 q = fract(vec3(p.xyx) * 0.1031);
+	q += dot(q, q.yzx + 33.33);
+	return fract((q.x + q.y) * q.z);
+}
+
+float waterNoise(vec2 p)
+{
+	vec2 i = floor(p);
+	vec2 f = fract(p);
+	vec2 u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+	float a = waterHash(i);
+	float b = waterHash(i + vec2(1.0, 0.0));
+	float c = waterHash(i + vec2(0.0, 1.0));
+	float d = waterHash(i + vec2(1.0, 1.0));
+	return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+
+float rippleHeight(vec2 p, float t)
+{
+	// Low-frequency cross-currents wander the sample position. They break up
+	// the noise lattice and make neighbouring ripples bend around each other.
+	vec2 warp = vec2(
+		waterNoise(p * 0.21 + vec2(3.7, 1.9) + vec2(0.07, -0.05) * t),
+		waterNoise(p * 0.21 + vec2(-5.2, 8.4) + vec2(-0.04, 0.06) * t));
+	vec2 q = p + (warp - 0.5) * 3.2;
+
+	// Four drifting octaves: slow long swells with finer ripples on top.
+	// Amplitudes fall faster than frequencies rise, keeping the surface calm.
+	float h = 0.075 * waterNoise(q * 0.23 + vec2(0.08, 0.05) * t);
+	h += 0.042 * waterNoise(q * 0.54 + vec2(-0.17, 0.11) * t
+		+ vec2(13.1, 4.7));
+	h += 0.018 * waterNoise(q * 1.23 + vec2(0.25, -0.17) * t
+		+ vec2(9.1, 2.7));
+	h += 0.006 * waterNoise(q * 2.55 + vec2(-0.45, 0.29) * t
+		+ vec2(-4.6, 7.3));
+	return h;
+}
+
 vec3 rippleNormal(vec2 p, float t)
 {
-	vec2 k1 = vec2(1.15, 0.65);
-	vec2 k2 = vec2(-0.80, 1.45);
-	vec2 k3 = vec2(2.30, -1.55);
-	vec2 slope = 0.045 * cos(dot(k1, p) + 0.85 * t) * k1
-		+ 0.022 * cos(dot(k2, p) - 0.58 * t) * k2
-		+ 0.008 * cos(dot(k3, p) + 1.05 * t) * k3;
+	const float eps = 0.03;
+	float hL = rippleHeight(p - vec2(eps, 0.0), t);
+	float hR = rippleHeight(p + vec2(eps, 0.0), t);
+	float hD = rippleHeight(p - vec2(0.0, eps), t);
+	float hU = rippleHeight(p + vec2(0.0, eps), t);
+	vec2 slope = vec2(hR - hL, hU - hD) / (2.0 * eps);
 	return normalize(vec3(-slope.x, 1.0, -slope.y));
 }
 
@@ -75,7 +115,7 @@ void main()
 	vec3 deepColor = vec3(0.035, 0.145, 0.18);
 	// Look-through increases when looking down into the water; grazing
 	// reflections stay nearly opaque.
-	float alpha = mix(0.62, 0.92, fresnel);
+	float alpha = mix(0.42, 0.82, fresnel);
 	gl_FragColor = vec4(mix(deepColor, reflection, fresnel), alpha);
 	gl_FragDepth = clamp((vViewDepth - uDepthNear)
 		/ max(uDepthFar - uDepthNear, 0.0001), 0.0, 1.0);

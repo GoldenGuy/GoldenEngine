@@ -480,7 +480,9 @@ class DemoGame : Game
 			water_material.SetFlag(SMaterial::ZWRITE_ENABLE, false);
 			water_material.SetFlag(SMaterial::BACK_FACE_CULLING, false);
 			water_material.SetFlag(SMaterial::FOG_ENABLE, false);
+			water_material.SetFlag(SMaterial::BLEND_OPERATION, true);
 			water_material.SetMaterialType(SMaterial::SOLID);
+			water_material.SetBlendOperation(SMaterial::ADD);
 			if (g_shaders !is null)
 			{
 				ShaderProgram@ water = g_shaders.Get("water");
