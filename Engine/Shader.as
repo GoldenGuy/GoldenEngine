@@ -72,6 +72,12 @@ class ShaderLibrary
 
 ShaderLibrary@ g_shaders = null;
 
+// World projection depth range. The unlit shader remaps view-space depth
+// linearly into [0, 1] so large view distances do not lose precision the way
+// a perspective (1/z) depth buffer does with a small near plane.
+const float GE_DEPTH_NEAR = 0.01f;
+const float GE_DEPTH_FAR = 500.0f;
+
 // Shared unlit-cube tint. DrawCube sets this before submitting a cube; the
 // material shader reads it in its uniform callback.
 float[] g_shader_tint = { 1.0f, 1.0f, 1.0f, 1.0f };
@@ -80,6 +86,8 @@ void ShaderTintCallback(Render::Uniforms&in fragment,
 	Render::Uniforms&in vertex, any@ userData)
 {
 	fragment.SetFloatArray("uTint", g_shader_tint);
+	fragment.SetFloat("uDepthNear", GE_DEPTH_NEAR);
+	fragment.SetFloat("uDepthFar", GE_DEPTH_FAR);
 }
 
 void SetShaderTint(SColor color)
