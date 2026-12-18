@@ -389,13 +389,12 @@ class DemoGame : Game
 		else
 		{
 			// Lightmaps are low-resolution baked lighting: linear filtering
-			// (and mipmaps at distance) hides luxel edges instead of showing
-			// them as hard pixels.
+			// hides luxel edges instead of showing them as hard pixels. Do not
+			// enable mipmaps for the atlas: lower mip levels span across tile
+			// gutters and pull in neighboring lightmaps, which shows up as
+			// seams on large surfaces.
 			material.SetFlag(SMaterial::BILINEAR_FILTER, true);
-			material.SetFlag(SMaterial::TRILINER_FILTER, true);
-			material.SetFlag(SMaterial::USE_MIP_MAPS, true);
 			material.SetLayerBilinearFilter(0, true);
-			material.SetLayerTrilinearFilter(0, true);
 		}
 		material.SetFlag(SMaterial::COLOR_MASK, true);
 		material.SetFlag(SMaterial::LIGHTING, false);
