@@ -110,10 +110,10 @@ class PhysicsHull
 	}
 };
 
-// Static terrain surface, stored as an indexed triangle mesh and bucketed in
-// XZ cells. Source displacements are heightfields (at most one surface above
-// any XZ point), so vertical sampling and triangle ray hits are enough for
-// actor support and hitscan queries.
+// Static terrain surface, stored as a thin indexed triangle mesh and bucketed
+// in XZ cells. It is a surface, not a filled heightfield: the space below a
+// displacement can be a tunnel. Vertical queries describe one column, while
+// volume queries test the actual triangles.
 class PhysicsTerrain
 {
 	Vec3f[] vertices;
@@ -229,8 +229,10 @@ class PhysicsTerrain
 		return true;
 	}
 
-	// Highest terrain surface in the column containing (x,z). Returns false
-	// outside the mesh footprint or in a hole.
+	// Highest terrain surface in the column containing (x,z), regardless of
+	// the Y being queried. Returns false outside the footprint or in a hole.
+	// Callers deciding whether an actor is supported must compare the result
+	// with the actor's feet so a roof does not pull the actor up from below.
 	bool TopHeight(float x, float z, float&out height, Vec3f&out normal) const
 	{
 		if (cells_x <= 0 || cells_z <= 0
@@ -279,12 +281,55 @@ class PhysicsTerrain
 		return true;
 	}
 
-	bool Contains(Vec3f point) const
+	bool OnSurface(Vec3f point, float tolerance = 0.0005f) const
 	{
 		float height = 0.0f;
 		Vec3f normal;
 		if (!TopHeight(point.x, point.z, height, normal)) return false;
-		return point.y <= height + 0.0001f;
+		return Maths::Abs(point.y - height) <= tolerance;
+	}
+
+	// True when any terrain triangle intersects the query volume. This is a
+	// solid-vs-surface test, not a fill-below-the-roof test, so points in a
+	// tunnel underneath a displacement do not count as overlapping it.
+	bool IntersectsAABB(AABB query, float inflate = 0.0f) const
+	{
+		if (cells_x <= 0 || cells_z <= 0) return false;
+		Vec3f qmin(query.min.x - inflate, query.min.y - inflate,
+			query.min.z - inflate);
+		Vec3f qmax(query.max.x + inflate, query.max.y + inflate,
+			query.max.z + inflate);
+		if (qmin.x > bounds_max.x || qmax.x < bounds_min.x
+			|| qmin.y > bounds_max.y || qmax.y < bounds_min.y
+			|| qmin.z > bounds_max.z || qmax.z < bounds_min.z)
+			return false;
+		int ix0 = int((qmin.x - bounds_min.x) * inv_cell);
+		int ix1 = int((qmax.x - bounds_min.x) * inv_cell);
+		int iz0 = int((qmin.z - bounds_min.z) * inv_cell);
+		int iz1 = int((qmax.z - bounds_min.z) * inv_cell);
+		if (ix0 < 0) ix0 = 0;
+		if (iz0 < 0) iz0 = 0;
+		if (ix1 >= cells_x) ix1 = cells_x - 1;
+		if (iz1 >= cells_z) iz1 = cells_z - 1;
+		Vec3f center = (qmin + qmax) * 0.5f;
+		Vec3f half = (qmax - qmin) * 0.5f;
+		for (int iz = iz0; iz <= iz1; iz++)
+		{
+			for (int ix = ix0; ix <= ix1; ix++)
+			{
+				int cell = iz * cells_x + ix;
+				for (int p = cell_start[cell]; p < cell_start[cell + 1]; p++)
+				{
+					int t = cell_triangles[p] * 3;
+					Vec3f a = vertices[int(triangles[t])];
+					Vec3f b = vertices[int(triangles[t + 1])];
+					Vec3f c = vertices[int(triangles[t + 2])];
+					if (PhysTriangleIntersectsBox(a, b, c, center, half))
+						return true;
+				}
+			}
+		}
+		return false;
 	}
 
 	// Nearest triangle intersection along a segment. Segment direction is
@@ -353,6 +398,57 @@ Vec3f PhysCross(Vec3f a, Vec3f b)
 	return Vec3f(a.y * b.z - a.z * b.y,
 		a.z * b.x - a.x * b.z,
 		a.x * b.y - a.y * b.x);
+}
+
+// Separating-axis helper for a zero-thickness triangle against an AABB.
+// Vertices are already relative to the box centre; half extents describe the
+// box around that centre.
+bool PhysTriangleSeparated(Vec3f axis, Vec3f v0, Vec3f v1, Vec3f v2,
+	Vec3f half)
+{
+	if (PhysDot(axis, axis) < 0.000000000001f) return false;
+	float p0 = PhysDot(axis, v0);
+	float p1 = PhysDot(axis, v1);
+	float p2 = PhysDot(axis, v2);
+	float lo = Maths::Min(p0, Maths::Min(p1, p2));
+	float hi = Maths::Max(p0, Maths::Max(p1, p2));
+	float radius = half.x * Maths::Abs(axis.x)
+		+ half.y * Maths::Abs(axis.y)
+		+ half.z * Maths::Abs(axis.z);
+	return lo > radius || hi < -radius;
+}
+
+// Exact 3D SAT test used by terrain volume queries. The three AABB axes, the
+// triangle normal and the nine edge × box-axis cross products are complete for
+// a triangle and a convex box.
+bool PhysTriangleIntersectsBox(Vec3f a, Vec3f b, Vec3f c,
+	Vec3f center, Vec3f half)
+{
+	Vec3f v0 = a - center;
+	Vec3f v1 = b - center;
+	Vec3f v2 = c - center;
+	Vec3f e0 = b - a;
+	Vec3f e1 = c - b;
+	Vec3f e2 = a - c;
+	if (PhysTriangleSeparated(Vec3f(1.0f, 0.0f, 0.0f), v0, v1, v2, half)
+		|| PhysTriangleSeparated(Vec3f(0.0f, 1.0f, 0.0f), v0, v1, v2, half)
+		|| PhysTriangleSeparated(Vec3f(0.0f, 0.0f, 1.0f), v0, v1, v2, half)
+		|| PhysTriangleSeparated(PhysCross(e0, c - a), v0, v1, v2, half))
+		return false;
+	Vec3f xAxis(1.0f, 0.0f, 0.0f);
+	Vec3f yAxis(0.0f, 1.0f, 0.0f);
+	Vec3f zAxis(0.0f, 0.0f, 1.0f);
+	if (PhysTriangleSeparated(PhysCross(e0, xAxis), v0, v1, v2, half)
+		|| PhysTriangleSeparated(PhysCross(e0, yAxis), v0, v1, v2, half)
+		|| PhysTriangleSeparated(PhysCross(e0, zAxis), v0, v1, v2, half)
+		|| PhysTriangleSeparated(PhysCross(e1, xAxis), v0, v1, v2, half)
+		|| PhysTriangleSeparated(PhysCross(e1, yAxis), v0, v1, v2, half)
+		|| PhysTriangleSeparated(PhysCross(e1, zAxis), v0, v1, v2, half)
+		|| PhysTriangleSeparated(PhysCross(e2, xAxis), v0, v1, v2, half)
+		|| PhysTriangleSeparated(PhysCross(e2, yAxis), v0, v1, v2, half)
+		|| PhysTriangleSeparated(PhysCross(e2, zAxis), v0, v1, v2, half))
+		return false;
+	return true;
 }
 
 bool PhysHullContains(PhysicsHull@ hull, Vec3f point, float epsilon = 0.001f)
@@ -821,34 +917,12 @@ class PhysicsWorld
 			&& a.min.z <= b.max.z && a.max.z >= b.min.z;
 	}
 
-	// Terrain is solid below its surface. A 3x3 footprint sample is enough
-	// for placement and raised-step probes; actor support uses exact XZ
-	// column sampling instead.
+	// Terrain is a thin surface. Test the actual triangles so reaching into a
+	// tunnel below a displacement does not look like overlapping solid ground.
 	private bool TerrainOverlapsAABB(const PhysicsTerrain@ entry, AABB query,
 		float eps) const
 	{
-		if (query.max.x < entry.bounds_min.x
-			|| query.min.x > entry.bounds_max.x
-			|| query.max.z < entry.bounds_min.z
-			|| query.min.z > entry.bounds_max.z
-			|| query.max.y <= entry.bounds_min.y + eps)
-			return false;
-		float dx = (query.max.x - query.min.x) * 0.5f;
-		float dz = (query.max.z - query.min.z) * 0.5f;
-		for (int zi = 0; zi < 3; zi++)
-		{
-			for (int xi = 0; xi < 3; xi++)
-			{
-				float height = 0.0f;
-				Vec3f normal;
-				if (!entry.TopHeight(query.min.x + dx * xi,
-					query.min.z + dz * zi, height, normal))
-					continue;
-				if (height > query.min.y + eps)
-					return true;
-			}
-		}
-		return false;
+		return entry.IntersectsAABB(query, eps);
 	}
 
 	// Cheap point test for hitscan/projectile collision against the same world
@@ -884,7 +958,7 @@ class PhysicsWorld
 		{
 			PhysicsTerrain@ entry = terrains[i];
 			if (!LayerMatchesTerrain(entry, layer_mask)) continue;
-			if (entry.Contains(point)) return true;
+			if (entry.OnSurface(point)) return true;
 		}
 		return false;
 	}
@@ -947,19 +1021,6 @@ class PhysicsWorld
 		{
 			PhysicsTerrain@ entry = terrains[i];
 			if (!LayerMatchesTerrain(entry, layer_mask)) continue;
-			if (entry.Contains(start))
-			{
-				if (!best.hit || best.t > 0.0f)
-				{
-					best.hit = true;
-					best.t = 0.0f;
-					best.distance = 0.0f;
-					best.point = start;
-					best.normal = Vec3f(0.0f, 1.0f, 0.0f);
-					best.box_id = entry.id;
-				}
-				continue;
-			}
 			float t = 0.0f;
 			Vec3f normal;
 			if (!entry.Raycast(start, end, t, normal)) continue;
@@ -1165,7 +1226,7 @@ class PhysicsWorld
 		{
 			PhysicsTerrain@ entry = terrains[i];
 			if (!LayerMatchesTerrain(entry, layer_mask)) continue;
-			if (TerrainOverlapsAABB(entry, query, 0.001f)) return true;
+			if (entry.IntersectsAABB(query, -0.001f)) return true;
 		}
 		return false;
 	}
@@ -1352,9 +1413,10 @@ class PhysicsWorld
 		}
 
 		// ---- displaced terrain -------------------------------------------
-		// Terrain is a single-valued XZ heightfield. Vertical contact follows
-		// the same walkable/steep rule as hulls; downhill walking also snaps
-		// to a nearby surface so the character does not skip down each slope.
+		// Terrain is a thin surface. A surface overhead can be the roof of a
+		// tunnel, so it must never pull the actor upward as if it were solid
+		// ground. Only land on or climb surfaces reachable from the starting
+		// feet. Crossing a higher surface while rising hits its underside.
 		for (uint i = 0; i < terrains.size(); i++)
 		{
 			PhysicsTerrain@ entry = terrains[i];
@@ -1364,11 +1426,40 @@ class PhysicsWorld
 			if (!entry.TopHeight(result.position.x, result.position.z,
 				ground_y, normal))
 				continue;
+			float start_foot_y = start_y - half_extents.y;
+			float start_top_y = start_y + half_extents.y;
+			float end_top_y = result.position.y + half_extents.y;
+			float ground_reach = start_foot_y + PHYS_TERRAIN_MAX_CLIMB
+				+ 0.0005f;
+			if (ground_y > ground_reach)
+			{
+				if (end_top_y > ground_y - 0.0005f)
+				{
+					if (result.velocity.y > 0.0f
+						&& start_top_y <= ground_y + 0.0005f)
+					{
+						// Rising through a roof: stop just below its underside.
+						result.position.y = ground_y - half_extents.y - 0.0005f;
+						result.velocity.y = 0.0f;
+					}
+					else
+					{
+						// A tall ledge or overhang the actor cannot step onto
+						// or pass beneath: block the horizontal move. Never
+						// resolve this by lifting toward the surface.
+						result.position.x = position.x;
+						result.position.z = position.z;
+						result.velocity.x = 0.0f;
+						result.velocity.z = 0.0f;
+					}
+				}
+				continue;
+			}
 			float foot_y = result.position.y - half_extents.y;
 			if (foot_y < ground_y - 0.0005f)
 			{
 				float penetration = ground_y - foot_y;
-				float climbed = ground_y - (start_y - half_extents.y);
+				float climbed = ground_y - start_foot_y;
 				if (normal.y >= PHYS_WALKABLE_SLOPE_COS
 					&& climbed <= PHYS_TERRAIN_MAX_CLIMB)
 				{

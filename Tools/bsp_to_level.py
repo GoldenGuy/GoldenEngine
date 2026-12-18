@@ -249,6 +249,29 @@ def lightmap_uvs(face, texinfo, positions):
     return result
 
 
+def displacement_lightmap_uvs(lm_width, lm_height, count):
+    """Luxel coordinates VBSP assigns to a displacement's base surface.
+
+    Even after the owning face is rotated so its starting position is corner 0,
+    the compiler does not project displacement luxels through world-space
+    lightmap vectors. CCoreDispSurface::CalcLuxelCoords instead pins the
+    four rotated corners to (0.5, 0.5), (0.5, V+0.5), (U+0.5, V+0.5) and
+    (U+0.5, 0.5).  CCoreDispInfo::CalcDispSurfCoords then interpolates those
+    coordinates over the flat tessellation: grid i advances V, grid j
+    advances U.  Returns atlas-normalised coordinates in row-major grid order.
+    """
+    u_extent = lm_width - 1
+    v_extent = lm_height - 1
+    result = []
+    scale = float(count - 1)
+    for i in range(count):
+        v = (0.5 + v_extent * i / scale) / lm_height
+        for j in range(count):
+            u = (0.5 + u_extent * j / scale) / lm_width
+            result.append((u, v))
+    return result
+
+
 def next_power_of_two(value):
     result = 1
     while result < value:
@@ -681,7 +704,9 @@ def convert(bsp_path, output_path, scale):
             rect_x, rect_y = f["atlas_rect"]
             pad = f.get("atlas_pad", atlas.get("pad", 0))
             aw, ah = atlas["width"], atlas["height"]
-            local_uvs = lightmap_uvs(f["face"], info, flat_positions)
+            # Displacements use the compiler-assigned corner luxel coords,
+            # not a world-space projection like ordinary planar faces.
+            local_uvs = displacement_lightmap_uvs(lm["width"], lm["height"], count)
             uvs = []
             for lmu, lmv in local_uvs:
                 lmu = max(0.5 / lm["width"],

@@ -251,8 +251,9 @@ void RunEngineSelfTests()
 		&& decoded.Has(InputBit::fire1)
 		&& !decoded.Has(InputBit::back), "input state round-trip");
 
-	// Displaced terrain: indexed triangle mesh, height queries, footprint
-	// overlap, hitscan rays and actor support on flat and sloped ground.
+	// Displaced terrain: a thin indexed triangle mesh. Space beneath it is
+	// open, so overlap and actor movement must use the surface rather than
+	// treating every column as filled solid ground down to Y=0.
 	PhysicsWorld terrain_world;
 	Vec3f[] flat_verts = {
 		Vec3f(-4, 2, -4), Vec3f(4, 2, -4),
@@ -268,8 +269,10 @@ void RunEngineSelfTests()
 	t.Check(terrain_world.GetTerrain(0).TopHeight(1.0f, -2.5f,
 		terrain_h, terrain_n) && terrain_h > 1.999f && terrain_h < 2.001f,
 		"terrain height query");
-	t.Check(terrain_world.PointBlocked(Vec3f(1, 1.9f, 1)),
-		"terrain blocks inside point");
+	t.Check(!terrain_world.PointBlocked(Vec3f(1, 1.9f, 1)),
+		"terrain leaves space under surface free");
+	t.Check(terrain_world.PointBlocked(Vec3f(1, 2.0f, 1)),
+		"terrain blocks surface point");
 	t.Check(!terrain_world.PointBlocked(Vec3f(1, 2.1f, 1)),
 		"terrain leaves above space free");
 	PhysicsHit@ terrain_ray = terrain_world.Raycast(Vec3f(1, 5, 1),
@@ -278,6 +281,13 @@ void RunEngineSelfTests()
 		&& terrain_ray.box_id == terrain_id
 		&& terrain_ray.point.y > 1.999f && terrain_ray.point.y < 2.001f,
 		"ray hits terrain");
+	PhysicsHit@ underside_ray = terrain_world.Raycast(Vec3f(1, 1, 1),
+		Vec3f(1, 3, 1), PHYS_LAYER_WORLD);
+	t.Check(underside_ray !is null && underside_ray.hit
+		&& underside_ray.box_id == terrain_id
+		&& underside_ray.normal.y < -0.999f
+		&& underside_ray.point.y > 1.999f && underside_ray.point.y < 2.001f,
+		"ray hits terrain underside");
 	int[] terrain_overlap = terrain_world.QueryAABB(
 		AABB(Vec3f(0, 1.5f, 0), Vec3f(1, 2.5f, 1)), PHYS_LAYER_WORLD);
 	bool terrain_found = false;
@@ -295,24 +305,53 @@ void RunEngineSelfTests()
 	t.Check(!terrain_world.OverlapAABB(
 		AABB(Vec3f(0, 1.5f, 0), Vec3f(1, 2.5f, 1)), terrain_overlap_id,
 		PHYS_LAYER_TRIGGER), "terrain respects layer mask");
+	Vec3f actor_half(0.35f, 0.85f, 0.35f);
+	t.Check(!terrain_world.OverlapsWorld(Vec3f(1, 1.05f, 1), actor_half,
+		PHYS_LAYER_WORLD), "terrain leaves tunnel volume free");
+	t.Check(!terrain_world.OverlapsWorld(Vec3f(1, 1.15f, 1), actor_half,
+		PHYS_LAYER_WORLD), "terrain contact is not volume overlap");
+	t.Check(terrain_world.OverlapsWorld(Vec3f(1, 1.2f, 1), actor_half,
+		PHYS_LAYER_WORLD), "terrain triangle intersects crossing volume");
+	PhysicsMoveResult terrain_under_fall = terrain_world.MoveActor(
+		Vec3f(1, 1.05f, 1), Vec3f(0, -1, 0), actor_half, 1.0f / 30.0f,
+		PHYS_LAYER_WORLD);
+	t.Check(!terrain_under_fall.grounded
+		&& terrain_under_fall.position.y < 1.05f
+		&& terrain_under_fall.position.y > 1.0f,
+		"actor falls freely below terrain without teleporting");
+	PhysicsMoveResult terrain_under_walk = terrain_world.MoveActor(
+		Vec3f(1, 1.05f, 1), Vec3f(2, 0, 0), actor_half, 1.0f / 30.0f,
+		PHYS_LAYER_WORLD);
+	t.Check(!terrain_under_walk.grounded
+		&& terrain_under_walk.position.x > 1.06f
+		&& terrain_under_walk.position.y < 1.06f,
+		"actor moves horizontally through tunnel below terrain");
+	PhysicsMoveResult terrain_under_jump = terrain_world.MoveActor(
+		Vec3f(1, 1.05f, 1), Vec3f(0, 10, 0), actor_half, 1.0f / 30.0f,
+		PHYS_LAYER_WORLD);
+	t.Check(!terrain_under_jump.grounded
+		&& terrain_under_jump.position.y > 1.1f
+		&& terrain_under_jump.position.y < 1.16f
+		&& terrain_under_jump.velocity.y == 0.0f,
+		"jumping below terrain stops at its underside");
 	PhysicsMoveResult terrain_land = terrain_world.MoveActor(
-		Vec3f(1, 3.0f, 1), Vec3f(0, -1, 0), Vec3f(0.35f, 0.85f, 0.35f),
+		Vec3f(1, 3.0f, 1), Vec3f(0, -1, 0), actor_half,
 		1.0f / 30.0f, PHYS_LAYER_WORLD);
 	t.Check(terrain_land.grounded && terrain_land.position.y > 2.84f
 		&& terrain_land.position.y < 2.86f, "actor lands on terrain");
 	PhysicsMoveResult terrain_snapped = terrain_world.MoveActor(
-		Vec3f(1, 2.95f, 1), Vec3f(0, -0.1f, 0), Vec3f(0.35f, 0.85f, 0.35f),
+		Vec3f(1, 2.95f, 1), Vec3f(0, -0.1f, 0), actor_half,
 		1.0f / 30.0f, PHYS_LAYER_WORLD);
 	t.Check(terrain_snapped.grounded
 		&& terrain_snapped.position.y > 2.84f
 		&& terrain_snapped.position.y < 2.86f, "actor snaps down terrain");
 	PhysicsMoveResult terrain_air = terrain_world.MoveActor(
-		Vec3f(1, 4.0f, 1), Vec3f(0, -1, 0), Vec3f(0.35f, 0.85f, 0.35f),
+		Vec3f(1, 4.0f, 1), Vec3f(0, -1, 0), actor_half,
 		1.0f / 30.0f, PHYS_LAYER_WORLD);
 	t.Check(!terrain_air.grounded && terrain_air.position.y > 3.9f,
 		"actor falls toward terrain");
 	PhysicsMoveResult terrain_trigger = terrain_world.MoveActor(
-		Vec3f(1, 3.0f, 1), Vec3f(0, -1, 0), Vec3f(0.35f, 0.85f, 0.35f),
+		Vec3f(1, 3.0f, 1), Vec3f(0, -1, 0), actor_half,
 		1.0f / 30.0f, PHYS_LAYER_TRIGGER);
 	t.Check(!terrain_trigger.grounded || terrain_trigger.position.y < 2.0f,
 		"terrain respects mover layer");
