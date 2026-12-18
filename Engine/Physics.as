@@ -2,9 +2,11 @@
 // Fixed-step 3D physics primitives: static AABB colliders, collision layers,
 // broadphase queries, ray/sweep tests and a small character mover.
 //
-// Boxes are sorted by their minimum X coordinate. Queries use that ordering as
-// a sweep-and-prune broadphase, then run exact tests only on candidates. This
-// is deliberately simple but keeps physics queries independent from game code.
+// Boxes are bucketed in a compact 3D grid. Candidate lists are sorted by the
+// original box order so exact tests and collision resolution see the same
+// order as before. Hulls stay sorted by minimum X and use prefix maxima to
+// skip leading non-reachers; terrain raycasts walk the XZ triangle buckets.
+// Exact overlap, sweep and character-resolution tests are unchanged.
 
 const u16 PHYS_LAYER_WORLD   = 1;
 const u16 PHYS_LAYER_ACTOR   = 2;
@@ -125,6 +127,9 @@ class PhysicsTerrain
 	float inv_cell = 1.0f / 4.0f;
 	int cells_x = 0;
 	int cells_z = 0;
+	uint[] ray_stamp;
+	int[] ray_candidates;
+	uint ray_generation = 0;
 	u16 layer = PHYS_LAYER_WORLD;
 	int id = 0;
 
@@ -148,6 +153,9 @@ class PhysicsTerrain
 		}
 		layer = _layer;
 		id = _id;
+		ray_stamp.resize(0);
+		ray_candidates.resize(0);
+		ray_generation = 0;
 		uint tri_count = triangles.size() / 3;
 		if (vertices.size() == 0 || tri_count == 0) return false;
 
@@ -334,9 +342,169 @@ class PhysicsTerrain
 
 	// Nearest triangle intersection along a segment. Segment direction is
 	// intentionally two-sided because terrain is also visible from below.
-	bool Raycast(Vec3f start, Vec3f end, float&out hit_t,
-		Vec3f&out hit_normal) const
+	private void SortTerrainRayCandidates()
 	{
+		int n = int(ray_candidates.size());
+		for (int gap = n / 2; gap > 0; gap /= 2)
+		{
+			for (int i = gap; i < n; i++)
+			{
+				int value = ray_candidates[i];
+				int j = i;
+				while (j >= gap && ray_candidates[j - gap] > value)
+				{
+					ray_candidates[j] = ray_candidates[j - gap];
+					j -= gap;
+				}
+				ray_candidates[j] = value;
+			}
+		}
+	}
+
+	// Walk the terrain's XZ buckets along the projected segment. Triangle
+	// indices are de-duplicated and sorted so the public raycast still tests
+	// them in the same order as the former all-triangles loop.
+	private void CollectTerrainRayCandidates(Vec3f start, Vec3f end)
+	{
+		ray_candidates.resize(0);
+		uint tri_count = triangles.size() / 3;
+		if (tri_count == 0 || cells_x <= 0 || cells_z <= 0) return;
+		if (ray_stamp.size() != tri_count)
+		{
+			ray_stamp.resize(tri_count);
+			for (uint i = 0; i < tri_count; i++) ray_stamp[i] = 0;
+			ray_generation = 0;
+		}
+		ray_generation++;
+		if (ray_generation == 0)
+		{
+			for (uint i = 0; i < tri_count; i++) ray_stamp[i] = 0;
+			ray_generation = 1;
+		}
+		uint generation = ray_generation;
+
+		Vec3f delta = end - start;
+		float t_enter = 0.0f;
+		float t_exit = 1.0f;
+		if (delta.x == 0.0f)
+		{
+			if (start.x < bounds_min.x || start.x > bounds_max.x) return;
+		}
+		else
+		{
+			float tx0 = (bounds_min.x - start.x) / delta.x;
+			float tx1 = (bounds_max.x - start.x) / delta.x;
+			if (tx0 > tx1)
+			{
+				float swap = tx0;
+				tx0 = tx1;
+				tx1 = swap;
+			}
+			if (tx0 > t_enter) t_enter = tx0;
+			if (tx1 < t_exit) t_exit = tx1;
+			if (t_enter > t_exit) return;
+		}
+		if (delta.z == 0.0f)
+		{
+			if (start.z < bounds_min.z || start.z > bounds_max.z) return;
+		}
+		else
+		{
+			float tz0 = (bounds_min.z - start.z) / delta.z;
+			float tz1 = (bounds_max.z - start.z) / delta.z;
+			if (tz0 > tz1)
+			{
+				float swap = tz0;
+				tz0 = tz1;
+				tz1 = swap;
+			}
+			if (tz0 > t_enter) t_enter = tz0;
+			if (tz1 < t_exit) t_exit = tz1;
+			if (t_enter > t_exit) return;
+		}
+
+		float sx = start.x + delta.x * t_enter;
+		float sz = start.z + delta.z * t_enter;
+		sx = Maths::Max(bounds_min.x, Maths::Min(bounds_max.x, sx));
+		sz = Maths::Max(bounds_min.z, Maths::Min(bounds_max.z, sz));
+		int ix = int((sx - bounds_min.x) * inv_cell);
+		int iz = int((sz - bounds_min.z) * inv_cell);
+		if (ix < 0) ix = 0;
+		if (iz < 0) iz = 0;
+		if (ix >= cells_x) ix = cells_x - 1;
+		if (iz >= cells_z) iz = cells_z - 1;
+
+		int step_x = delta.x > 0.0f ? 1 : (delta.x < 0.0f ? -1 : 0);
+		int step_z = delta.z > 0.0f ? 1 : (delta.z < 0.0f ? -1 : 0);
+		float cell_width = 1.0f / inv_cell;
+		float tmax_x = 1000000000.0f;
+		float tmax_z = 1000000000.0f;
+		float tdelta_x = 1000000000.0f;
+		float tdelta_z = 1000000000.0f;
+		if (step_x > 0)
+		{
+			tmax_x = (bounds_min.x + float(ix + 1) * cell_width - start.x)
+				/ delta.x;
+			tdelta_x = cell_width / delta.x;
+		}
+		else if (step_x < 0)
+		{
+			tmax_x = (bounds_min.x + float(ix) * cell_width - start.x)
+				/ delta.x;
+			tdelta_x = -cell_width / delta.x;
+		}
+		if (step_z > 0)
+		{
+			tmax_z = (bounds_min.z + float(iz + 1) * cell_width - start.z)
+				/ delta.z;
+			tdelta_z = cell_width / delta.z;
+		}
+		else if (step_z < 0)
+		{
+			tmax_z = (bounds_min.z + float(iz) * cell_width - start.z)
+				/ delta.z;
+			tdelta_z = -cell_width / delta.z;
+		}
+
+		while (ix >= 0 && ix < cells_x && iz >= 0 && iz < cells_z)
+		{
+			int cell = iz * cells_x + ix;
+			for (int p = cell_start[cell]; p < cell_start[cell + 1]; p++)
+			{
+				int triangle = cell_triangles[p];
+				if (ray_stamp[triangle] == generation) continue;
+				ray_stamp[triangle] = generation;
+				ray_candidates.insertLast(triangle);
+			}
+			if (step_x == 0 && step_z == 0) break;
+			if (tmax_x < tmax_z)
+			{
+				if (tmax_x > t_exit + 0.00001f) break;
+				ix += step_x;
+				tmax_x += tdelta_x;
+			}
+			else if (tmax_z < tmax_x)
+			{
+				if (tmax_z > t_exit + 0.00001f) break;
+				iz += step_z;
+				tmax_z += tdelta_z;
+			}
+			else
+			{
+				if (tmax_x > t_exit + 0.00001f) break;
+				ix += step_x;
+				iz += step_z;
+				tmax_x += tdelta_x;
+				tmax_z += tdelta_z;
+			}
+		}
+		SortTerrainRayCandidates();
+	}
+
+	bool Raycast(Vec3f start, Vec3f end, float&out hit_t,
+		Vec3f&out hit_normal)
+	{
+		CollectTerrainRayCandidates(start, end);
 		Vec3f delta = end - start;
 		float best = 1.0f;
 		bool found = false;
@@ -346,9 +514,9 @@ class PhysicsTerrain
 		float dmaxy = Maths::Max(start.y, end.y);
 		float dminz = Maths::Min(start.z, end.z);
 		float dmaxz = Maths::Max(start.z, end.z);
-		uint tri_count = triangles.size() / 3;
-		for (uint i = 0; i < tri_count; i++)
+		for (uint ci = 0; ci < ray_candidates.size(); ci++)
 		{
+			uint i = uint(ray_candidates[ci]);
 			Vec3f a = vertices[int(triangles[i * 3])];
 			Vec3f b = vertices[int(triangles[i * 3 + 1])];
 			Vec3f c = vertices[int(triangles[i * 3 + 2])];
@@ -674,6 +842,21 @@ class PhysicsWorld
 	private PhysicsBody@[] bodies;
 	private int next_id = 1;
 	private uint geometry_revision = 0;
+	private float[] hull_prefix_max_x;
+	private uint hull_prefix_revision = 0;
+	private int[] box_grid_start;
+	private int[] box_grid_items;
+	private int[] box_grid_stamp;
+	private int box_grid_generation = 0;
+	private int box_grid_nx = 0;
+	private int box_grid_ny = 0;
+	private int box_grid_nz = 0;
+	private Vec3f box_grid_min;
+	private Vec3f box_grid_max;
+	private float box_grid_inv = 0.25f;
+	private bool box_grid_valid = false;
+	private uint box_grid_revision = 0;
+	private int[] box_candidates;
 	Vec3f gravity = Vec3f(0.0f, -25.0f, 0.0f);
 
 	void Clear()
@@ -917,6 +1100,236 @@ class PhysicsWorld
 			&& a.min.z <= b.max.z && a.max.z >= b.min.z;
 	}
 
+	// Hulls stay sorted by min.x, but a long hull can start far to the left and
+	// still reach the query. Prefix maxima skip the leading hulls that cannot
+	// reach its left edge while retaining the original sorted iteration order.
+	private void EnsureHullPrefix()
+	{
+		if (hull_prefix_revision == geometry_revision
+			&& hull_prefix_max_x.size() == hulls.size())
+			return;
+		hull_prefix_max_x.resize(hulls.size());
+		float running = -1.0e30f;
+		for (uint i = 0; i < hulls.size(); i++)
+		{
+			if (hulls[i].bounds.max.x > running)
+				running = hulls[i].bounds.max.x;
+			hull_prefix_max_x[i] = running;
+		}
+		hull_prefix_revision = geometry_revision;
+	}
+
+	private int FirstHullReaching(float min_x)
+	{
+		EnsureHullPrefix();
+		uint lo = 0;
+		uint hi = hull_prefix_max_x.size();
+		while (lo < hi)
+		{
+			uint mid = lo + (hi - lo) / 2;
+			if (hull_prefix_max_x[mid] < min_x)
+				lo = mid + 1;
+			else
+				hi = mid;
+		}
+		return int(lo);
+	}
+
+	// A compact uniform grid over the static boxes. Cell lists are built in
+	// sorted-box order; query candidates are then de-duplicated and sorted so
+	// callers see exactly the same collider order as the original loops.
+	private void EnsureBoxGrid()
+	{
+		if (box_grid_valid && box_grid_revision == geometry_revision)
+			return;
+		box_grid_valid = true;
+		box_grid_revision = geometry_revision;
+		box_grid_start.resize(0);
+		box_grid_items.resize(0);
+		box_candidates.resize(0);
+		box_grid_nx = 0;
+		box_grid_ny = 0;
+		box_grid_nz = 0;
+		if (boxes.size() == 0)
+		{
+			box_grid_stamp.resize(0);
+			box_grid_generation = 0;
+			return;
+		}
+
+		Vec3f lo = boxes[0].box.min;
+		Vec3f hi = boxes[0].box.max;
+		for (uint i = 1; i < boxes.size(); i++)
+		{
+			lo.x = Maths::Min(lo.x, boxes[i].box.min.x);
+			lo.y = Maths::Min(lo.y, boxes[i].box.min.y);
+			lo.z = Maths::Min(lo.z, boxes[i].box.min.z);
+			hi.x = Maths::Max(hi.x, boxes[i].box.max.x);
+			hi.y = Maths::Max(hi.y, boxes[i].box.max.y);
+			hi.z = Maths::Max(hi.z, boxes[i].box.max.z);
+		}
+		box_grid_min = lo;
+		box_grid_max = hi;
+		Vec3f ext = hi - lo;
+		float inv = 0.25f;
+		float max_ext = Maths::Max(ext.x, Maths::Max(ext.y, ext.z));
+		if (max_ext * inv > 512.0f) inv = 512.0f / max_ext;
+		int nx = 1, ny = 1, nz = 1;
+		while (true)
+		{
+			nx = int(ext.x * inv) + 1;
+			ny = int(ext.y * inv) + 1;
+			nz = int(ext.z * inv) + 1;
+			if (float(nx) * float(ny) * float(nz) <= 131072.0f)
+				break;
+			inv *= 1.25f;
+		}
+		box_grid_inv = inv;
+		box_grid_nx = nx;
+		box_grid_ny = ny;
+		box_grid_nz = nz;
+		int cells = nx * ny * nz;
+		int[] counts;
+		counts.resize(cells);
+		for (int c = 0; c < cells; c++) counts[c] = 0;
+
+		for (uint bi = 0; bi < boxes.size(); bi++)
+		{
+			AABB b = boxes[bi].box;
+			int x0 = int((b.min.x - lo.x) * inv);
+			int x1 = int((b.max.x - lo.x) * inv);
+			int y0 = int((b.min.y - lo.y) * inv);
+			int y1 = int((b.max.y - lo.y) * inv);
+			int z0 = int((b.min.z - lo.z) * inv);
+			int z1 = int((b.max.z - lo.z) * inv);
+			if (x0 < 0) x0 = 0;
+			if (y0 < 0) y0 = 0;
+			if (z0 < 0) z0 = 0;
+			if (x1 >= nx) x1 = nx - 1;
+			if (y1 >= ny) y1 = ny - 1;
+			if (z1 >= nz) z1 = nz - 1;
+			for (int z = z0; z <= z1; z++)
+				for (int y = y0; y <= y1; y++)
+					for (int x = x0; x <= x1; x++)
+						counts[(z * ny + y) * nx + x]++;
+		}
+
+		box_grid_start.resize(cells + 1);
+		box_grid_start[0] = 0;
+		for (int c = 0; c < cells; c++)
+			box_grid_start[c + 1] = box_grid_start[c] + counts[c];
+		box_grid_items.resize(box_grid_start[cells]);
+		int[] cursor;
+		cursor.resize(cells);
+		for (int c = 0; c < cells; c++) cursor[c] = box_grid_start[c];
+		for (uint bi = 0; bi < boxes.size(); bi++)
+		{
+			AABB b = boxes[bi].box;
+			int x0 = int((b.min.x - lo.x) * inv);
+			int x1 = int((b.max.x - lo.x) * inv);
+			int y0 = int((b.min.y - lo.y) * inv);
+			int y1 = int((b.max.y - lo.y) * inv);
+			int z0 = int((b.min.z - lo.z) * inv);
+			int z1 = int((b.max.z - lo.z) * inv);
+			if (x0 < 0) x0 = 0;
+			if (y0 < 0) y0 = 0;
+			if (z0 < 0) z0 = 0;
+			if (x1 >= nx) x1 = nx - 1;
+			if (y1 >= ny) y1 = ny - 1;
+			if (z1 >= nz) z1 = nz - 1;
+			for (int z = z0; z <= z1; z++)
+				for (int y = y0; y <= y1; y++)
+					for (int x = x0; x <= x1; x++)
+					{
+						int c = (z * ny + y) * nx + x;
+						box_grid_items[cursor[c]] = int(bi);
+						cursor[c]++;
+					}
+		}
+		box_grid_stamp.resize(boxes.size());
+		for (uint i = 0; i < boxes.size(); i++) box_grid_stamp[i] = 0;
+		box_grid_generation = 0;
+	}
+
+	private void SortBoxCandidates()
+	{
+		int n = int(box_candidates.size());
+		for (int gap = n / 2; gap > 0; gap /= 2)
+		{
+			for (int i = gap; i < n; i++)
+			{
+				int value = box_candidates[i];
+				int j = i;
+				while (j >= gap && box_candidates[j - gap] > value)
+				{
+					box_candidates[j] = box_candidates[j - gap];
+					j -= gap;
+				}
+				box_candidates[j] = value;
+			}
+		}
+	}
+
+	// Fills box_candidates with the boxes whose cells meet query, filtered by
+	// layer and sorted by their original index. The caller still performs the
+	// exact pre-existing overlap tests.
+	private void GatherBoxes(AABB query, u16 layer_mask)
+	{
+		box_candidates.resize(0);
+		EnsureBoxGrid();
+		if (box_grid_nx <= 0) return;
+		if (query.max.x < box_grid_min.x || query.min.x > box_grid_max.x
+			|| query.max.y < box_grid_min.y || query.min.y > box_grid_max.y
+			|| query.max.z < box_grid_min.z || query.min.z > box_grid_max.z)
+			return;
+		float qminx = Maths::Max(query.min.x, box_grid_min.x);
+		float qminy = Maths::Max(query.min.y, box_grid_min.y);
+		float qminz = Maths::Max(query.min.z, box_grid_min.z);
+		float qmaxx = Maths::Min(query.max.x, box_grid_max.x);
+		float qmaxy = Maths::Min(query.max.y, box_grid_max.y);
+		float qmaxz = Maths::Min(query.max.z, box_grid_max.z);
+		int x0 = int((qminx - box_grid_min.x) * box_grid_inv);
+		int x1 = int((qmaxx - box_grid_min.x) * box_grid_inv);
+		int y0 = int((qminy - box_grid_min.y) * box_grid_inv);
+		int y1 = int((qmaxy - box_grid_min.y) * box_grid_inv);
+		int z0 = int((qminz - box_grid_min.z) * box_grid_inv);
+		int z1 = int((qmaxz - box_grid_min.z) * box_grid_inv);
+		if (x0 < 0) x0 = 0;
+		if (y0 < 0) y0 = 0;
+		if (z0 < 0) z0 = 0;
+		if (x1 >= box_grid_nx) x1 = box_grid_nx - 1;
+		if (y1 >= box_grid_ny) y1 = box_grid_ny - 1;
+		if (z1 >= box_grid_nz) z1 = box_grid_nz - 1;
+		box_grid_generation++;
+		if (box_grid_generation >= 1000000000)
+		{
+			for (uint i = 0; i < box_grid_stamp.size(); i++)
+				box_grid_stamp[i] = 0;
+			box_grid_generation = 1;
+		}
+		int generation = box_grid_generation;
+		for (int z = z0; z <= z1; z++)
+		{
+			for (int y = y0; y <= y1; y++)
+			{
+				for (int x = x0; x <= x1; x++)
+				{
+					int c = (z * box_grid_ny + y) * box_grid_nx + x;
+					for (int p = box_grid_start[c];
+						p < box_grid_start[c + 1]; p++)
+					{
+						int bi = box_grid_items[p];
+						if (box_grid_stamp[bi] == generation) continue;
+						box_grid_stamp[bi] = generation;
+						if (!LayerMatches(boxes[bi], layer_mask)) continue;
+						box_candidates.insertLast(bi);
+					}
+				}
+			}
+		}
+		SortBoxCandidates();
+	}
+
 	// Terrain is a thin surface. Test the actual triangles so reaching into a
 	// tunnel below a displacement does not look like overlapping solid ground.
 	private bool TerrainOverlapsAABB(const PhysicsTerrain@ entry, AABB query,
@@ -932,9 +1345,10 @@ class PhysicsWorld
 		if (point.y <= 0.0f && (layer_mask & PHYS_LAYER_WORLD) != 0)
 			return true;
 
-		for (uint i = 0; i < boxes.size(); i++)
+		GatherBoxes(AABB(point, point), layer_mask);
+		for (uint c = 0; c < box_candidates.size(); c++)
 		{
-			PhysicsBox@ entry = boxes[i];
+			PhysicsBox@ entry = boxes[box_candidates[c]];
 			if (!LayerMatches(entry, layer_mask)) continue;
 			if (entry.box.min.x > point.x) break;
 			AABB box = entry.box;
@@ -943,7 +1357,8 @@ class PhysicsWorld
 				&& point.z >= box.min.z && point.z <= box.max.z)
 				return true;
 		}
-		for (uint i = 0; i < hulls.size(); i++)
+		int hull_first = FirstHullReaching(point.x);
+		for (uint i = uint(hull_first); i < hulls.size(); i++)
 		{
 			PhysicsHull@ entry = hulls[i];
 			if (!LayerMatchesHull(entry, layer_mask)) continue;
@@ -977,9 +1392,10 @@ class PhysicsWorld
 			Maths::Max(start.z, end.z));
 		AABB query(qmin, qmax);
 
-		for (uint i = 0; i < boxes.size(); i++)
+		GatherBoxes(query, layer_mask);
+		for (uint c = 0; c < box_candidates.size(); c++)
 		{
-			PhysicsBox@ entry = boxes[i];
+			PhysicsBox@ entry = boxes[box_candidates[c]];
 			if (entry.box.min.x > qmax.x) break;
 			if (!LayerMatches(entry, layer_mask)) continue;
 			if (!BoundsOverlap(entry.box, query)) continue;
@@ -997,7 +1413,8 @@ class PhysicsWorld
 			best.box_id = entry.id;
 		}
 
-		for (uint i = 0; i < hulls.size(); i++)
+		int hull_first = FirstHullReaching(qmin.x);
+		for (uint i = uint(hull_first); i < hulls.size(); i++)
 		{
 			PhysicsHull@ entry = hulls[i];
 			if (entry.bounds.min.x > qmax.x) break;
@@ -1083,9 +1500,10 @@ class PhysicsWorld
 		qmin -= half_extents;
 		qmax += half_extents;
 
-		for (uint i = 0; i < boxes.size(); i++)
+		GatherBoxes(AABB(qmin, qmax), layer_mask);
+		for (uint c = 0; c < box_candidates.size(); c++)
 		{
-			PhysicsBox@ entry = boxes[i];
+			PhysicsBox@ entry = boxes[box_candidates[c]];
 			if (entry.box.min.x > qmax.x) break;
 			if (!LayerMatches(entry, layer_mask)) continue;
 			AABB expanded(entry.box.min - half_extents,
@@ -1111,15 +1529,17 @@ class PhysicsWorld
 	int[]@ QueryAABB(AABB bounds, u16 layer_mask = PHYS_LAYER_ALL)
 	{
 		int[] results;
-		for (uint i = 0; i < boxes.size(); i++)
+		GatherBoxes(bounds, layer_mask);
+		for (uint c = 0; c < box_candidates.size(); c++)
 		{
-			PhysicsBox@ entry = boxes[i];
+			PhysicsBox@ entry = boxes[box_candidates[c]];
 			if (entry.box.min.x > bounds.max.x) break;
 			if (!LayerMatches(entry, layer_mask)) continue;
 			if (BoundsOverlap(entry.box, bounds))
 				results.insertLast(entry.id);
 		}
-		for (uint i = 0; i < hulls.size(); i++)
+		int hull_first = FirstHullReaching(bounds.min.x);
+		for (uint i = uint(hull_first); i < hulls.size(); i++)
 		{
 			PhysicsHull@ entry = hulls[i];
 			if (entry.bounds.min.x > bounds.max.x) break;
@@ -1140,9 +1560,10 @@ class PhysicsWorld
 	bool OverlapAABB(AABB bounds, int&out box_id,
 		u16 layer_mask = PHYS_LAYER_ALL)
 	{
-		for (uint i = 0; i < boxes.size(); i++)
+		GatherBoxes(bounds, layer_mask);
+		for (uint c = 0; c < box_candidates.size(); c++)
 		{
-			PhysicsBox@ entry = boxes[i];
+			PhysicsBox@ entry = boxes[box_candidates[c]];
 			if (entry.box.min.x > bounds.max.x) break;
 			if (!LayerMatches(entry, layer_mask)) continue;
 			if (BoundsOverlap(entry.box, bounds))
@@ -1153,7 +1574,8 @@ class PhysicsWorld
 		}
 		Vec3f center = (bounds.min + bounds.max) * 0.5f;
 		Vec3f half = (bounds.max - bounds.min) * 0.5f;
-		for (uint i = 0; i < hulls.size(); i++)
+		int hull_first = FirstHullReaching(bounds.min.x);
+		for (uint i = uint(hull_first); i < hulls.size(); i++)
 		{
 			PhysicsHull@ entry = hulls[i];
 			if (entry.bounds.min.x > bounds.max.x) break;
@@ -1191,9 +1613,10 @@ class PhysicsWorld
 			return true;
 
 		AABB query(position - half_extents, position + half_extents);
-		for (uint i = 0; i < boxes.size(); i++)
+		GatherBoxes(query, layer_mask);
+		for (uint c = 0; c < box_candidates.size(); c++)
 		{
-			PhysicsBox@ entry = boxes[i];
+			PhysicsBox@ entry = boxes[box_candidates[c]];
 			if (entry.box.min.x > query.max.x) break;
 			if (!LayerMatches(entry, layer_mask)) continue;
 			// Touching a wall or standing on a floor is contact, not overlap.
@@ -1210,7 +1633,8 @@ class PhysicsWorld
 				- Maths::Max(entry.box.min.z, query.min.z);
 			if (oz > overlap_eps) return true;
 		}
-		for (uint i = 0; i < hulls.size(); i++)
+		int hull_first = FirstHullReaching(query.min.x);
+		for (uint i = uint(hull_first); i < hulls.size(); i++)
 		{
 			PhysicsHull@ entry = hulls[i];
 			if (entry.bounds.min.x > query.max.x) break;
@@ -1260,9 +1684,11 @@ class PhysicsWorld
 		Vec3f probe_min = result.position - half_extents;
 		Vec3f probe_max = result.position + half_extents;
 
-		for (uint i = 0; i < boxes.size(); i++)
+		GatherBoxes(AABB(Vec3f(probe_min.x, -1000000000.0f, probe_min.z),
+			Vec3f(probe_max.x, 1000000000.0f, probe_max.z)), layer_mask);
+		for (uint c = 0; c < box_candidates.size(); c++)
 		{
-			PhysicsBox@ entry = boxes[i];
+			PhysicsBox@ entry = boxes[box_candidates[c]];
 			if (entry.box.min.x > probe_max.x) break;
 			if (!LayerMatches(entry, layer_mask)) continue;
 			AABB box = entry.box;
@@ -1308,9 +1734,23 @@ class PhysicsWorld
 		probe_min = result.position - half_extents;
 		probe_max = result.position + half_extents;
 
-		for (uint i = 0; i < boxes.size(); i++)
+		int box_cursor = 0;
+		while (true)
 		{
-			PhysicsBox@ entry = boxes[i];
+			GatherBoxes(AABB(result.position - half_extents,
+				result.position + half_extents), layer_mask);
+			int box_index = -1;
+			for (uint c = 0; c < box_candidates.size(); c++)
+			{
+				if (box_candidates[c] >= box_cursor)
+				{
+					box_index = box_candidates[c];
+					break;
+				}
+			}
+			if (box_index < 0) break;
+			box_cursor = box_index + 1;
+			PhysicsBox@ entry = boxes[box_index];
 			if (entry.box.min.x > probe_max.x) break;
 			if (!LayerMatches(entry, layer_mask)) continue;
 			AABB box = entry.box;
@@ -1369,7 +1809,8 @@ class PhysicsWorld
 			probe_min = result.position - half_extents;
 			probe_max = result.position + half_extents;
 			AABB query(probe_min, probe_max);
-			for (uint i = 0; i < hulls.size(); i++)
+			int hull_first = FirstHullReaching(probe_min.x);
+			for (uint i = uint(hull_first); i < hulls.size(); i++)
 			{
 				PhysicsHull@ entry = hulls[i];
 				if (entry.bounds.min.x > probe_max.x) break;

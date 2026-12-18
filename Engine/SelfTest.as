@@ -19,6 +19,62 @@ class SelfTestRunner
 	}
 };
 
+// Linear reference for terrain raycasts. The production collider walks its
+// XZ buckets, while this deliberately tests every triangle in original index
+// order so boundary rays and equal-distance ties can be compared exactly.
+bool SelfTestTerrainRayBrute(PhysicsTerrain@ terrain, Vec3f start, Vec3f end,
+	float&out hit_t, Vec3f&out hit_normal)
+{
+	Vec3f delta = end - start;
+	float best = 1.0f;
+	bool found = false;
+	float dminx = Maths::Min(start.x, end.x);
+	float dmaxx = Maths::Max(start.x, end.x);
+	float dminy = Maths::Min(start.y, end.y);
+	float dmaxy = Maths::Max(start.y, end.y);
+	float dminz = Maths::Min(start.z, end.z);
+	float dmaxz = Maths::Max(start.z, end.z);
+	uint tri_count = terrain.triangles.size() / 3;
+	for (uint i = 0; i < tri_count; i++)
+	{
+		Vec3f a = terrain.vertices[int(terrain.triangles[i * 3])];
+		Vec3f b = terrain.vertices[int(terrain.triangles[i * 3 + 1])];
+		Vec3f c = terrain.vertices[int(terrain.triangles[i * 3 + 2])];
+		if (Maths::Max(a.x, Maths::Max(b.x, c.x)) < dminx
+			|| Maths::Min(a.x, Maths::Min(b.x, c.x)) > dmaxx
+			|| Maths::Max(a.y, Maths::Max(b.y, c.y)) < dminy
+			|| Maths::Min(a.y, Maths::Min(b.y, c.y)) > dmaxy
+			|| Maths::Max(a.z, Maths::Max(b.z, c.z)) < dminz
+			|| Maths::Min(a.z, Maths::Min(b.z, c.z)) > dmaxz)
+			continue;
+		Vec3f edge1 = b - a;
+		Vec3f edge2 = c - a;
+		Vec3f pvec = PhysCross(delta, edge2);
+		float det = PhysDot(edge1, pvec);
+		if (Maths::Abs(det) < 0.0000001f) continue;
+		float inv = 1.0f / det;
+		Vec3f tvec = start - a;
+		float u = PhysDot(tvec, pvec) * inv;
+		if (u < -0.0001f || u > 1.0001f) continue;
+		Vec3f qvec = PhysCross(tvec, edge1);
+		float v = PhysDot(delta, qvec) * inv;
+		if (v < -0.0001f || u + v > 1.0001f) continue;
+		float tt = PhysDot(edge2, qvec) * inv;
+		if (tt < -0.0001f || tt > best) continue;
+		if (tt < 0.0f) tt = 0.0f;
+		Vec3f n = PhysCross(edge1, edge2);
+		if (n.Length() < 0.000001f) continue;
+		n.Normalize();
+		if (PhysDot(n, delta) > 0.0f) n = n * -1.0f;
+		best = tt;
+		hit_normal = n;
+		found = true;
+	}
+	if (!found) return false;
+	hit_t = best;
+	return true;
+}
+
 void RunEngineSelfTests()
 {
 	SelfTestRunner t;
@@ -388,7 +444,223 @@ void RunEngineSelfTests()
 	t.Check(Maths::Abs(ramp_slope_pos.y - 0.85f
 		- ramp_slope_pos.x * 0.5f) < 0.05f,
 		"actor follows terrain slope height");
+	RunBoxGridSelfTests(t);
+	RunTerrainRaySelfTests(t);
 
 	Print("[GE] self-test " + t.passed + "/" + (t.passed + t.failed)
 		+ " passed", t.failed == 0 ? PrintColor::GRN : PrintColor::RED);
+}
+
+void RunBoxGridSelfTests(SelfTestRunner@ t)
+{
+	// The box grid must return the same colliders in the same (sorted) order
+	// as the old scans. Include touching boundaries, mixed layers, a long box
+	// reaching across many cells, and an empty query outside the union.
+	PhysicsWorld grid_world;
+	AABB[] grid_boxes = {
+		AABB(Vec3f(-30, -2, -2), Vec3f(-26, 2, 2)),
+		AABB(Vec3f(-24, 0, -1), Vec3f(24, 1, 1)),
+		AABB(Vec3f(-5, -1, -5), Vec3f(5, 1, 5)),
+		AABB(Vec3f(0.25f, 0.5f, 0.25f), Vec3f(0.75f, 3, 0.75f)),
+		AABB(Vec3f(10, 2, 10), Vec3f(11, 3, 11)),
+		AABB(Vec3f(-1, 0, 20), Vec3f(1, 1.5f, 22)),
+		AABB(Vec3f(29, -5, -1), Vec3f(31, 5, 1)),
+		AABB(Vec3f(3.99f, -0.5f, 3.99f), Vec3f(4.01f, 0.5f, 4.01f))
+	};
+	u16[] grid_layers = {
+		PHYS_LAYER_WORLD, PHYS_LAYER_WORLD, PHYS_LAYER_WORLD,
+		PHYS_LAYER_TRIGGER, PHYS_LAYER_WORLD, PHYS_LAYER_WORLD,
+		PHYS_LAYER_WORLD, PHYS_LAYER_WORLD
+	};
+	int[] grid_added_ids;
+	for (uint i = 0; i < grid_boxes.size(); i++)
+		grid_added_ids.insertLast(grid_world.AddBox(grid_boxes[i],
+			grid_layers[i]));
+	AABB[] grid_queries = {
+		AABB(Vec3f(-6, -2, -6), Vec3f(6, 2, 6)),
+		AABB(Vec3f(-40, -10, -30), Vec3f(40, 10, 30)),
+		AABB(Vec3f(23, 0.5f, -2), Vec3f(25, 0.5f, 2)),
+		AABB(Vec3f(3.99f, 0.0001f, 3.99f), Vec3f(4.01f, 0.0001f, 4.01f)),
+		AABB(Vec3f(99, 99, 99), Vec3f(100, 100, 100)),
+		AABB(Vec3f(-5, -1, -5), Vec3f(5, 1, 5)),
+		AABB(Vec3f(24, 1, 1), Vec3f(24, 1, 1))
+	};
+	u16[] grid_masks = {
+		PHYS_LAYER_ALL, PHYS_LAYER_ALL, PHYS_LAYER_ALL, PHYS_LAYER_WORLD,
+		PHYS_LAYER_ALL, PHYS_LAYER_TRIGGER, PHYS_LAYER_WORLD
+	};
+	bool grid_matches = true;
+	bool grid_overlap_matches = true;
+	int grid_result_count = 0;
+	for (uint q = 0; q < grid_queries.size(); q++)
+	{
+		int[] got = grid_world.QueryAABB(grid_queries[q], grid_masks[q]);
+		int[] expected;
+		int expected_overlap = -1;
+		for (uint i = 0; i < grid_world.BoxCount(); i++)
+		{
+			PhysicsBox@ box = grid_world.GetBox(i);
+			if ((box.layer & grid_masks[q]) == 0) continue;
+			AABB query = grid_queries[q];
+			if (box.box.max.x >= query.min.x && box.box.min.x <= query.max.x
+				&& box.box.max.y >= query.min.y && box.box.min.y <= query.max.y
+				&& box.box.max.z >= query.min.z && box.box.min.z <= query.max.z)
+			{
+				expected.insertLast(box.id);
+				if (expected_overlap < 0) expected_overlap = box.id;
+			}
+		}
+		if (got.size() != expected.size()) grid_matches = false;
+		else
+		{
+			for (uint i = 0; i < got.size(); i++)
+				if (got[i] != expected[i]) grid_matches = false;
+		}
+		grid_result_count += expected.size();
+		int overlap_id = 0;
+		bool overlap_hit = grid_world.OverlapAABB(grid_queries[q],
+			overlap_id, grid_masks[q]);
+		if (overlap_hit != (expected_overlap >= 0)
+			|| (overlap_hit && overlap_id != expected_overlap))
+			grid_overlap_matches = false;
+	}
+	t.Check(grid_matches && grid_result_count > 0,
+		"box grid queries match sorted scans");
+	t.Check(grid_overlap_matches,
+		"box grid overlap matches sorted scans");
+
+	// Invalidating geometry must rebuild the grid: remove the long box, add a
+	// new box that sorts before the survivors, and compare the whole extent.
+	grid_world.RemoveBox(grid_added_ids[1]);
+	grid_world.AddBox(AABB(Vec3f(-28, -4, -3), Vec3f(-20, 5, 3)),
+		PHYS_LAYER_WORLD);
+	int[] rebuilt = grid_world.QueryAABB(grid_queries[1], PHYS_LAYER_ALL);
+	int[] rebuilt_expected;
+	for (uint i = 0; i < grid_world.BoxCount(); i++)
+	{
+		PhysicsBox@ box = grid_world.GetBox(i);
+		AABB query = grid_queries[1];
+		if (box.box.max.x >= query.min.x && box.box.min.x <= query.max.x
+			&& box.box.max.y >= query.min.y && box.box.min.y <= query.max.y
+			&& box.box.max.z >= query.min.z && box.box.min.z <= query.max.z)
+			rebuilt_expected.insertLast(box.id);
+	}
+	bool rebuilt_matches = rebuilt.size() == rebuilt_expected.size();
+	if (rebuilt_matches)
+	{
+		for (uint i = 0; i < rebuilt.size(); i++)
+			if (rebuilt[i] != rebuilt_expected[i]) rebuilt_matches = false;
+	}
+	t.Check(rebuilt_matches, "box grid rebuilds after add and remove");
+}
+
+void RunTerrainRaySelfTests(SelfTestRunner@ t)
+{
+	// Terrain raycasts use a projected XZ walk but must match the old
+	// all-triangle scan exactly, including cell-boundary and corner rays.
+	PhysicsWorld terrain_grid_world;
+	Vec3f[] terrain_grid_vertices;
+	const int terrain_grid_side = 8;
+	for (int iz = 0; iz < terrain_grid_side; iz++)
+	{
+		for (int ix = 0; ix < terrain_grid_side; ix++)
+		{
+			float x = float(ix - 3) * 4.0f;
+			float z = float(iz - 3) * 4.0f;
+			float y = 1.25f + float(ix) * 0.18f
+				+ float((ix * 3 + iz * 5) % 7) * 0.21f
+				- float((ix + iz * 2) % 3) * 0.09f;
+			terrain_grid_vertices.insertLast(Vec3f(x, y, z));
+		}
+	}
+	uint16[] terrain_grid_indices;
+	for (int iz = 0; iz < terrain_grid_side - 1; iz++)
+	{
+		for (int ix = 0; ix < terrain_grid_side - 1; ix++)
+		{
+			int a = iz * terrain_grid_side + ix;
+			int b = a + 1;
+			int c = a + terrain_grid_side;
+			int d = c + 1;
+			if ((ix + iz) % 2 == 0)
+			{
+				terrain_grid_indices.insertLast(uint16(a));
+				terrain_grid_indices.insertLast(uint16(c));
+				terrain_grid_indices.insertLast(uint16(b));
+				terrain_grid_indices.insertLast(uint16(b));
+				terrain_grid_indices.insertLast(uint16(c));
+				terrain_grid_indices.insertLast(uint16(d));
+			}
+			else
+			{
+				terrain_grid_indices.insertLast(uint16(a));
+				terrain_grid_indices.insertLast(uint16(c));
+				terrain_grid_indices.insertLast(uint16(d));
+				terrain_grid_indices.insertLast(uint16(a));
+				terrain_grid_indices.insertLast(uint16(d));
+				terrain_grid_indices.insertLast(uint16(b));
+			}
+		}
+	}
+	int terrain_grid_id = terrain_grid_world.AddTerrain(
+		terrain_grid_vertices, terrain_grid_indices, PHYS_LAYER_WORLD);
+	PhysicsTerrain@ terrain_grid = terrain_grid_world.GetTerrain(0);
+	Vec3f[] ray_starts = {
+		Vec3f(0, 10, 0), Vec3f(0.01f, -10, 0.01f),
+		Vec3f(0, 8, -20), Vec3f(-20, 8, 0),
+		Vec3f(-20, 10, -20), Vec3f(30, 8, 30),
+		Vec3f(0, 4, 0), Vec3f(-20, 6, 4), Vec3f(4, 6, -20)
+	};
+	Vec3f[] ray_ends = {
+		Vec3f(0, -10, 0), Vec3f(0.01f, 20, 0.01f),
+		Vec3f(0, 0, 20), Vec3f(20, 0, 0),
+		Vec3f(20, -5, 20), Vec3f(40, 8, 40),
+		Vec3f(0, 4, 0), Vec3f(20, 0, 4), Vec3f(4, 0, 20)
+	};
+	uint ray_state = 1;
+	for (int r = 0; r < 180; r++)
+	{
+		ray_state = ray_state * 1664525 + 1013904223;
+		float sx = float(int((ray_state >> 20) & 4095)) / 4095.0f
+			* 44.0f - 22.0f;
+		ray_state = ray_state * 1664525 + 1013904223;
+		float sy = float(int((ray_state >> 20) & 4095)) / 4095.0f
+			* 22.0f - 4.0f;
+		ray_state = ray_state * 1664525 + 1013904223;
+		float sz = float(int((ray_state >> 20) & 4095)) / 4095.0f
+			* 44.0f - 22.0f;
+		ray_state = ray_state * 1664525 + 1013904223;
+		float ex = float(int((ray_state >> 20) & 4095)) / 4095.0f
+			* 44.0f - 22.0f;
+		ray_state = ray_state * 1664525 + 1013904223;
+		float ey = float(int((ray_state >> 20) & 4095)) / 4095.0f
+			* 22.0f - 4.0f;
+		ray_state = ray_state * 1664525 + 1013904223;
+		float ez = float(int((ray_state >> 20) & 4095)) / 4095.0f
+			* 44.0f - 22.0f;
+		ray_starts.insertLast(Vec3f(sx, sy, sz));
+		ray_ends.insertLast(Vec3f(ex, ey, ez));
+	}
+	int ray_matches = 0;
+	int ray_hits = 0;
+	for (uint r = 0; r < ray_starts.size(); r++)
+	{
+		float fast_t = 0.0f, brute_t = 0.0f;
+		Vec3f fast_normal, brute_normal;
+		bool fast_hit = terrain_grid.Raycast(ray_starts[r], ray_ends[r],
+			fast_t, fast_normal);
+		bool brute_hit = SelfTestTerrainRayBrute(terrain_grid, ray_starts[r],
+			ray_ends[r], brute_t, brute_normal);
+		bool same = fast_hit == brute_hit;
+		if (same && fast_hit)
+		{
+			ray_hits++;
+			same = Maths::Abs(fast_t - brute_t) < 0.00001f
+				&& PhysDot(fast_normal, brute_normal) > 0.9999f;
+		}
+		if (same) ray_matches++;
+	}
+	t.Check(terrain_grid_id > 0 && ray_matches == int(ray_starts.size()),
+		"terrain ray buckets match brute force");
+	t.Check(ray_hits > 10, "terrain ray bucket test exercises hits");
 }
