@@ -330,13 +330,13 @@ class Transform:
         return (
             (p[0] - self.cx) * self.scale,
             (p[2] - self.min_z) * self.scale,
-            -(p[1] - self.cy) * self.scale,
+            (p[1] - self.cy) * self.scale,
         )
 
 
 def brush_geometry(brush, bsp, planes, brushsides):
     firstside, numsides, contents = brush
-    if contents != 1:
+    if not (contents & 1):
         return None
     sides = []
     for i in range(numsides):
@@ -418,6 +418,20 @@ def parse_entities(text):
     return spawns
 
 
+def parse_entity_origin(text, classname: str):
+    for block in re.findall(r"\{(.*?)\}", text, flags=re.S):
+        pairs = dict(re.findall(r'"([^"]+)"\s+"([^"]*)"', block))
+        if pairs.get("classname") != classname:
+            continue
+        origin = pairs.get("origin", "").split()
+        if len(origin) == 3:
+            try:
+                return tuple(float(v) for v in origin)
+            except ValueError:
+                pass
+    return None
+
+
 def material_base_color(texture: str):
     lower = texture.lower()
     palette = [
@@ -458,7 +472,7 @@ def shade_color(texture: str, normal):
     )
 
 
-def convert(bsp_path, output_path, scale, max_face_distance):
+def convert(bsp_path, output_path, scale):
     data = Path(bsp_path).read_bytes()
     map_name = Path(bsp_path).stem
     lightmap_name = f"{map_name}_lightmap.png"
@@ -480,6 +494,8 @@ def convert(bsp_path, output_path, scale, max_face_distance):
     face_list = faces[world["firstface"]:world["firstface"] + world["numfaces"]]
 
     raw_faces = []
+    entities_text = bsp.entities_text()
+    sky_camera = parse_entity_origin(entities_text, "sky_camera")
     for face in face_list:
         if face["numedges"] < 3 or face["numedges"] > 4096:
             continue
@@ -488,6 +504,12 @@ def convert(bsp_path, output_path, scale, max_face_distance):
         if is_skipped_texture(name):
             continue
         center = tuple(sum(p[i] for p in positions) / len(positions) for i in range(3))
+        # 3D skybox geometry lives in a small cluster high above the sky_camera.
+        # Do not use a global distance-from-median filter: a large map has
+        # legitimate geometry far from its median centroid. Only skip the
+        # sky_camera's upper cluster.
+        if sky_camera is not None and center[2] > sky_camera[2] - 4096.0:
+            continue
         lm = extract_lightmap(face, texinfos, lighting)
         raw_faces.append({
             "positions": positions,
@@ -502,15 +524,7 @@ def convert(bsp_path, output_path, scale, max_face_distance):
                                          positions) if lm is not None else None,
         })
 
-    median = median_centroid([f["center"] for f in raw_faces])
-    static_faces = []
-    for f in raw_faces:
-        dx = f["center"][0] - median[0]
-        dy = f["center"][1] - median[1]
-        dz = f["center"][2] - median[2]
-        if math.sqrt(dx * dx + dy * dy + dz * dz) > max_face_distance:
-            continue
-        static_faces.append(f)
+    static_faces = raw_faces
 
     all_points = [p for f in static_faces for p in f["positions"]]
     bounds = transform_bounds(all_points)
@@ -587,7 +601,7 @@ def convert(bsp_path, output_path, scale, max_face_distance):
         for nx, ny, nz, d in sides:
             tdx = nx
             tdy = nz
-            tdz = -ny
+            tdz = ny
             tdd = scale * (d - nx * xf.cx - nz * xf.min_z - ny * xf.cy)
             length = math.sqrt(tdx * tdx + tdy * tdy + tdz * tdz)
             if length < 1e-6:
@@ -597,7 +611,7 @@ def convert(bsp_path, output_path, scale, max_face_distance):
         if len(hull_planes) >= 4:
             hulls.append((hull_verts, hull_planes))
 
-    spawns = [xf.apply(p) for p in parse_entities(bsp.entities_text())]
+    spawns = [xf.apply(p) for p in parse_entities(entities_text)]
     spawns = [(p[0], p[1] + 0.9, p[2]) for p in spawns]
 
     def fnum(v):
@@ -656,14 +670,12 @@ def main():
                              "(default: <map>_level.cfg next to input)")
     parser.add_argument("--scale", type=float, default=0.025,
                         help="Source units per GoldenEngine unit (default 0.025)")
-    parser.add_argument("--max-face-distance", type=float, default=4096.0,
-                        help="Drop faces farther than this from median centroid")
     args = parser.parse_args()
     output = args.output
     if output is None:
         source = Path(args.input)
         output = str(source.with_name(f"{source.stem}_level.cfg"))
-    convert(args.input, output, args.scale, args.max_face_distance)
+    convert(args.input, output, args.scale)
 
 
 if __name__ == "__main__":
