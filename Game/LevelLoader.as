@@ -14,6 +14,7 @@
 //   mesh_tri_count, mesh_triN=x,y,z,u,v,x,y,z,u,v,x,y,z,u,v,rrggbb
 //   terrain_vertex_count, terrain_vertexN=x,y,z,u,v,rrggbb (indexed mesh)
 //   terrain_tri_count, terrain_triN=a,b,c (indices into terrain_vertexN)
+//   water_tri_count, water_triN=x,y,z,x,y,z,x,y,z (reflective surface)
 //   lightmap_file=gm_construct_lightmap.png (optional, relative to level folder)
 
 class LevelObject
@@ -44,6 +45,8 @@ class LevelData
 	Vec3f[] terrain_vertices;
 	uint16[] terrain_indices;
 	Vertex[] terrain_mesh_vertices;
+	uint16[] water_indices;
+	Vertex[] water_mesh_vertices;
 	string lightmap_file;
 	string lightmap_path;
 };
@@ -210,6 +213,34 @@ LevelData@ LoadLevelConfig(const string&in path)
 				level.mesh_indices.insertLast(uint16(base_index + k));
 			}
 		}
+	}
+
+	// Reflective water is a separate client-only mesh with its own material.
+	int water_tri_count = cfg.read_s32("water_tri_count", 0);
+	if (isClient() && water_tri_count > 0)
+	{
+		for (int i = 0; i < water_tri_count; i++)
+		{
+			string text = cfg.read_string("water_tri" + i);
+			string[]@ parts = text.split(",");
+			if (parts is null || parts.size() < 9) continue;
+			if (level.water_mesh_vertices.size() > 65532) break;
+
+			uint base_index = level.water_mesh_vertices.size();
+			for (int k = 0; k < 3; k++)
+			{
+				int o = k * 3;
+				Vertex v(float(parseFloat(parts[o])),
+					float(parseFloat(parts[o + 1])),
+					float(parseFloat(parts[o + 2])), 0.0f, 0.0f,
+					SColor(0xffffffff));
+				level.water_mesh_vertices.insertLast(v);
+				level.water_indices.insertLast(uint16(base_index + k));
+			}
+		}
+		Print("[GE] level: water vertices="
+			+ level.water_mesh_vertices.size() + " triangles="
+			+ (level.water_indices.size() / 3));
 	}
 
 	// Displaced terrain is one indexed mesh shared by rendering and physics.

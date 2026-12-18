@@ -8,6 +8,7 @@
 #include "Entities/ProjectileEntity.as"
 #include "Entities/GroundEntity.as"
 #include "Entities/SkyboxEntity.as"
+#include "Water.as"
 
 #include "PlayerInput.as"
 #include "PredictionHistory.as"
@@ -26,6 +27,7 @@ class DemoGame : Game
 	LevelData@ level_data;
 	SMesh@ map_mesh;
 	SMesh@ terrain_mesh;
+	SMesh@ water_mesh;
 	u16 local_health = 100;
 	bool local_alive = true;
 	u16 local_kills = 0;
@@ -125,10 +127,15 @@ class DemoGame : Game
 
 	void RegisterAssetCallbacks(ShaderLibrary@ shaders)
 	{
-		if (shaders is null || shaders.Get("skybox") !is null) return;
-		shaders.Compile("skybox", AssetShaderPath("skybox.vert"),
-			AssetShaderPath("skybox.frag"), SMaterial::SOLID,
-			@SkyboxUniformCallback);
+		if (shaders is null) return;
+		if (shaders.Get("skybox") is null)
+			shaders.Compile("skybox", AssetShaderPath("skybox.vert"),
+				AssetShaderPath("skybox.frag"), SMaterial::SOLID,
+				@SkyboxUniformCallback);
+		if (shaders.Get("water") is null)
+			shaders.Compile("water", AssetShaderPath("water.vert"),
+				AssetShaderPath("water.frag"), SMaterial::SOLID,
+				@WaterUniformCallback);
 	}
 
 	void UpdateLocalInput()
@@ -335,6 +342,9 @@ class DemoGame : Game
 	{
 		if (getLocalPlayer() is null) return;
 		UpdateCamera(render_tick);
+		g_water_camera_x = camera.position.x;
+		g_water_camera_y = camera.position.y;
+		g_water_camera_z = camera.position.z;
 
 		float[] model;
 		Matrix::MakeIdentity(model);
@@ -370,13 +380,16 @@ class DemoGame : Game
 
 	void EnsureMapMesh()
 	{
-		if (map_mesh !is null || terrain_mesh !is null || level_data is null)
+		if (map_mesh !is null || terrain_mesh !is null || water_mesh !is null
+			|| level_data is null)
 			return;
 		bool has_static = level_data.mesh_vertices.size() >= 3
 			&& level_data.mesh_indices.size() >= 3;
 		bool has_terrain = level_data.terrain_mesh_vertices.size() >= 3
 			&& level_data.terrain_indices.size() >= 3;
-		if (!has_static && !has_terrain) return;
+		bool has_water = level_data.water_mesh_vertices.size() >= 3
+			&& level_data.water_indices.size() >= 3;
+		if (!has_static && !has_terrain && !has_water) return;
 
 		SMaterial material;
 		material.DisableAllFlags();
@@ -434,15 +447,51 @@ class DemoGame : Game
 			terrain_mesh.SetHardwareMapping(SMesh::STATIC);
 			terrain_mesh.BuildMesh();
 		}
+		if (has_water)
+		{
+			// Water samples the sunset sky cross as a reflection environment.
+			// It is a 2D atlas because custom uniforms cannot bind samplers in
+			// KAG; the water shader converts a reflected world direction to UVs.
+			SMaterial water_material;
+			water_material.DisableAllFlags();
+			water_material.AddTexture(AssetTexturePath("SkyBox.png"), 0);
+			water_material.SetFlag(SMaterial::COLOR_MASK, true);
+			water_material.SetFlag(SMaterial::LIGHTING, false);
+			water_material.SetFlag(SMaterial::TEXTURE_WRAP, false);
+			water_material.SetFlag(SMaterial::BILINEAR_FILTER, true);
+			water_material.SetLayerBilinearFilter(0, true);
+			water_material.SetFlag(SMaterial::USE_MIP_MAPS, false);
+			water_material.SetFlag(SMaterial::ZBUFFER, true);
+			water_material.SetFlag(SMaterial::ZWRITE_ENABLE, true);
+			water_material.SetFlag(SMaterial::BACK_FACE_CULLING, false);
+			water_material.SetFlag(SMaterial::FOG_ENABLE, false);
+			water_material.SetMaterialType(SMaterial::SOLID);
+			if (g_shaders !is null)
+			{
+				ShaderProgram@ water = g_shaders.Get("water");
+				if (water !is null && water.IsValid())
+					water_material.SetShader(water.GetHandle());
+			}
+
+			@water_mesh = SMesh();
+			water_mesh.SetMaterial(water_material);
+			water_mesh.SetVertex(level_data.water_mesh_vertices);
+			water_mesh.SetIndices(level_data.water_indices);
+			water_mesh.SetDirty(SMesh::VERTEX_INDEX);
+			water_mesh.SetHardwareMapping(SMesh::STATIC);
+			water_mesh.BuildMesh();
+		}
 	}
 
 	void RenderMapMesh()
 	{
-		if (level_data is null
-			|| (level_data.mesh_vertices.size() == 0
-				&& level_data.terrain_mesh_vertices.size() == 0)) return;
+		if (level_data is null) return;
+		if (level_data.mesh_vertices.size() == 0
+			&& level_data.terrain_mesh_vertices.size() == 0
+			&& level_data.water_mesh_vertices.size() == 0) return;
 		EnsureMapMesh();
-		if (map_mesh is null && terrain_mesh is null) return;
+		if (map_mesh is null && terrain_mesh is null && water_mesh is null)
+			return;
 
 		float[] identity;
 		Matrix::MakeIdentity(identity);
@@ -450,6 +499,7 @@ class DemoGame : Game
 		SetShaderTint(SColor(0xffffffff));
 		if (map_mesh !is null) map_mesh.RenderMeshWithMaterial();
 		if (terrain_mesh !is null) terrain_mesh.RenderMeshWithMaterial();
+		if (water_mesh !is null) water_mesh.RenderMeshWithMaterial();
 	}
 
 	void OnPlayerJoinServer(CPlayer@ player)
