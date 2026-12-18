@@ -345,6 +345,7 @@ class DemoGame : Game
 		g_water_camera_x = camera.position.x;
 		g_water_camera_y = camera.position.y;
 		g_water_camera_z = camera.position.z;
+		g_water_time = float(render_tick) / float(getTicksASecond());
 
 		float[] model;
 		Matrix::MakeIdentity(model);
@@ -368,6 +369,20 @@ class DemoGame : Game
 		Render::ClearZ();
 		RenderMapMesh();
 		entities.Render(render_tick);
+		if (water_mesh !is null)
+		{
+			// Draw the translucent surface after opaque world geometry and
+			// entities so they remain visible through it. Depth testing keeps
+			// walls and terrain in front of the water opaque; no depth writes
+			// prevents the water from masking anything behind/below it.
+			Render::SetTransform(model, view, projection);
+			SetShaderTint(SColor(0xffffffff));
+			Render::SetAlphaBlend(true);
+			Render::SetZBuffer(true, false);
+			water_mesh.RenderMeshWithMaterial();
+			Render::SetZBuffer(true, true);
+			Render::SetAlphaBlend(false);
+		}
 		if (IsShowingCollision())
 			DrawPhysicsDebug(GetPhysics());
 
@@ -462,7 +477,7 @@ class DemoGame : Game
 			water_material.SetLayerBilinearFilter(0, true);
 			water_material.SetFlag(SMaterial::USE_MIP_MAPS, false);
 			water_material.SetFlag(SMaterial::ZBUFFER, true);
-			water_material.SetFlag(SMaterial::ZWRITE_ENABLE, true);
+			water_material.SetFlag(SMaterial::ZWRITE_ENABLE, false);
 			water_material.SetFlag(SMaterial::BACK_FACE_CULLING, false);
 			water_material.SetFlag(SMaterial::FOG_ENABLE, false);
 			water_material.SetMaterialType(SMaterial::SOLID);
@@ -499,7 +514,6 @@ class DemoGame : Game
 		SetShaderTint(SColor(0xffffffff));
 		if (map_mesh !is null) map_mesh.RenderMeshWithMaterial();
 		if (terrain_mesh !is null) terrain_mesh.RenderMeshWithMaterial();
-		if (water_mesh !is null) water_mesh.RenderMeshWithMaterial();
 	}
 
 	void OnPlayerJoinServer(CPlayer@ player)
