@@ -102,7 +102,7 @@ vec3 rippleNormal(vec2 p, float t)
 
 void main()
 {
-	vec3 normal = rippleNormal(vWorldPos.xz, uTime);
+	vec3 normal = rippleNormal(vWorldPos.xz, uTime * 2.0);
 	vec3 viewDir = normalize(vec3(uCameraPosX, uCameraPosY, uCameraPosZ)
 		- vWorldPos);
 	float ndotv = max(dot(normal, viewDir), 0.0);
