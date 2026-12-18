@@ -150,6 +150,111 @@ void RunEngineSelfTests()
 		&& Maths::Abs(edge_rest.position.y - 1.85f) < 0.001f,
 		"actor stays on box top on the tick after an edge landing");
 
+	// The top of a lower box in a flush stack is an internal seam, not a
+	// surface. Moving into that seam must remain a side collision instead of
+	// lifting the actor and leaving it supported halfway up the wall.
+	PhysicsWorld seam_wall;
+	seam_wall.AddBox(AABB(Vec3f(-2.0f, 0.0f, -1.0f),
+		Vec3f(2.0f, 2.0f, 1.0f)), PHYS_LAYER_WORLD);
+	seam_wall.AddBox(AABB(Vec3f(-2.0f, 2.0f, -1.0f),
+		Vec3f(2.0f, 4.0f, 1.0f)), PHYS_LAYER_WORLD);
+	Vec3f character_half(0.35f, 0.85f, 0.35f);
+	PhysicsMoveResult seam_hit = seam_wall.MoveActor(
+		Vec3f(-2.6f, 2.85f, 0.0f), Vec3f(8.0f, -1.0f, 0.0f),
+		character_half, 1.0f / 30.0f, PHYS_LAYER_WORLD);
+	t.Check(!seam_hit.grounded && seam_hit.position.y < 2.84f
+		&& seam_hit.position.y > 2.8f
+		&& !seam_wall.OverlapsWorld(seam_hit.position, character_half,
+			PHYS_LAYER_WORLD),
+		"actor cannot land on a flush box-stack seam");
+	Vec3f box_seam_pos = seam_hit.position;
+	Vec3f box_seam_vel = seam_hit.velocity;
+	bool box_seam_stays_free = true;
+	for (int i = 0; i < 4; i++)
+	{
+		box_seam_vel.x = 8.0f;
+		box_seam_vel.y -= 25.0f / 30.0f;
+		PhysicsMoveResult r = seam_wall.MoveActor(box_seam_pos, box_seam_vel,
+			character_half, 1.0f / 30.0f, PHYS_LAYER_WORLD);
+		box_seam_pos = r.position;
+		box_seam_vel = r.velocity;
+		if (r.grounded || box_seam_pos.y >= 2.84f
+			|| seam_wall.OverlapsWorld(box_seam_pos, character_half,
+				PHYS_LAYER_WORLD))
+			box_seam_stays_free = false;
+	}
+	t.Check(box_seam_stays_free,
+		"hugging a flush box-stack seam does not keep the actor supported");
+
+	// A stack of convex hulls has the same internal support face: the lower
+	// hull's top normal is walkable, but its surface is covered by the upper
+	// hull. It must not lift an actor that ran into the side at that height.
+	PhysicsWorld hull_seam_world;
+	Vec3f[] lower_hull_verts = {
+		Vec3f(-2, 0, -1), Vec3f(2, 0, -1),
+		Vec3f(-2, 2, -1), Vec3f(2, 2, -1),
+		Vec3f(-2, 0, 1), Vec3f(2, 0, 1),
+		Vec3f(-2, 2, 1), Vec3f(2, 2, 1)
+	};
+	Vec3f[] upper_hull_verts = {
+		Vec3f(-2, 2, -1), Vec3f(2, 2, -1),
+		Vec3f(-2, 4, -1), Vec3f(2, 4, -1),
+		Vec3f(-2, 2, 1), Vec3f(2, 2, 1),
+		Vec3f(-2, 4, 1), Vec3f(2, 4, 1)
+	};
+	Vec3f[] seam_hull_normals = {
+		Vec3f(1, 0, 0), Vec3f(-1, 0, 0), Vec3f(0, 1, 0),
+		Vec3f(0, -1, 0), Vec3f(0, 0, 1), Vec3f(0, 0, -1)
+	};
+	float[] lower_hull_offsets = { 2, 2, 2, 0, 1, 1 };
+	float[] upper_hull_offsets = { 2, 2, 4, -2, 1, 1 };
+	hull_seam_world.AddHull(lower_hull_verts, seam_hull_normals,
+		lower_hull_offsets, PHYS_LAYER_WORLD);
+	hull_seam_world.AddHull(upper_hull_verts, seam_hull_normals,
+		upper_hull_offsets, PHYS_LAYER_WORLD);
+	PhysicsMoveResult hull_seam_hit = hull_seam_world.MoveActor(
+		Vec3f(-2.6f, 2.85f, 0.0f), Vec3f(12.0f, -1.0f, 0.0f),
+		character_half, 1.0f / 30.0f, PHYS_LAYER_WORLD);
+	t.Check(!hull_seam_hit.grounded && hull_seam_hit.position.y < 2.84f
+		&& hull_seam_hit.position.y > 2.8f
+		&& !hull_seam_world.OverlapsWorld(hull_seam_hit.position,
+			character_half, PHYS_LAYER_WORLD),
+		"actor cannot land on a flush hull-stack seam");
+	Vec3f hull_seam_pos = hull_seam_hit.position;
+	Vec3f hull_seam_vel = hull_seam_hit.velocity;
+	bool hull_seam_stays_free = true;
+	for (int i = 0; i < 4; i++)
+	{
+		hull_seam_vel.x = 12.0f;
+		hull_seam_vel.y -= 25.0f / 30.0f;
+		PhysicsMoveResult r = hull_seam_world.MoveActor(hull_seam_pos,
+			hull_seam_vel, character_half, 1.0f / 30.0f,
+			PHYS_LAYER_WORLD);
+		hull_seam_pos = r.position;
+		hull_seam_vel = r.velocity;
+		if (r.grounded || hull_seam_pos.y >= 2.84f
+			|| hull_seam_world.OverlapsWorld(hull_seam_pos,
+				character_half, PHYS_LAYER_WORLD))
+			hull_seam_stays_free = false;
+	}
+	t.Check(hull_seam_stays_free,
+		"hugging a flush hull-stack seam does not keep the actor supported");
+
+	// A box top covered by a hull is an internal seam for the same reason.
+	PhysicsWorld mixed_seam_world;
+	mixed_seam_world.AddBox(AABB(Vec3f(-2.0f, 0.0f, -1.0f),
+		Vec3f(2.0f, 2.0f, 1.0f)), PHYS_LAYER_WORLD);
+	mixed_seam_world.AddHull(upper_hull_verts, seam_hull_normals,
+		upper_hull_offsets, PHYS_LAYER_WORLD);
+	PhysicsMoveResult mixed_seam_hit = mixed_seam_world.MoveActor(
+		Vec3f(-2.6f, 2.85f, 0.0f), Vec3f(8.0f, -1.0f, 0.0f),
+		character_half, 1.0f / 30.0f, PHYS_LAYER_WORLD);
+	t.Check(!mixed_seam_hit.grounded && mixed_seam_hit.position.y < 2.84f
+		&& mixed_seam_hit.position.y > 2.8f
+		&& !mixed_seam_world.OverlapsWorld(mixed_seam_hit.position,
+			character_half, PHYS_LAYER_WORLD),
+		"actor cannot land on a seam covered by a hull");
+
 	// Convex hull collision and stair stepping.
 	PhysicsWorld hull_world;
 	Vec3f[] hull_verts = {

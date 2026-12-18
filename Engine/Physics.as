@@ -1738,7 +1738,10 @@ class PhysicsWorld
 		probe_min = result.position - half_extents;
 		probe_max = result.position + half_extents;
 
-		int box_cursor = 0;
+		int box_cursor = 0; // next original box index to consider
+		// Set when a candidate top turned out to be buried under another
+		// collider, so the retry resolves the same box as a side collision.
+		int blocked_box_top = -1;
 		while (true)
 		{
 			GatherBoxes(AABB(result.position - half_extents,
@@ -1774,12 +1777,31 @@ class PhysicsWorld
 			// a side penetration and push the actor by its full overlap.
 			if (velocity.y <= 0.0f
 				&& start_y - half_extents.y >= box.max.y - 0.001f
-				&& pmin.y <= box.max.y + 0.001f)
+				&& pmin.y <= box.max.y + 0.001f
+				&& box_index != blocked_box_top)
 			{
-				result.position.y = box.max.y + half_extents.y;
-				if (result.velocity.y < 0.0f) result.velocity.y = 0.0f;
-				result.grounded = true;
-				result.ground_normal = Vec3f(0.0f, 1.0f, 0.0f);
+				if (result.grounded)
+				{
+					result.position.y = box.max.y + half_extents.y;
+					if (result.velocity.y < 0.0f) result.velocity.y = 0.0f;
+					result.ground_normal = Vec3f(0.0f, 1.0f, 0.0f);
+					continue;
+				}
+				// A lower box in a stack can have a top at this height even
+				// though another solid fills the space above it. Such a top
+				// is an internal seam; treat it as a wall, not as ground.
+				Vec3f landing = result.position;
+				landing.y = box.max.y + half_extents.y;
+				if (!OverlapsWorld(landing, half_extents, layer_mask))
+				{
+					result.position = landing;
+					if (result.velocity.y < 0.0f) result.velocity.y = 0.0f;
+					result.grounded = true;
+					result.ground_normal = Vec3f(0.0f, 1.0f, 0.0f);
+					continue;
+				}
+				blocked_box_top = box_index;
+				box_cursor = box_index;
 				continue;
 			}
 			// A body resting exactly on top of a box can produce a tiny
@@ -1843,10 +1865,18 @@ class PhysicsWorld
 
 				if (normal.y >= PHYS_WALKABLE_SLOPE_COS)
 				{
+					// Only accept a walkable face if lifting to it does not
+					// push the actor into another collider. This rejects the
+					// covered top face at a seam between stacked hulls.
+					Vec3f lifted(result.position.x,
+						result.position.y + (depth + 0.0005f) / normal.y,
+						result.position.z);
+					if (OverlapsWorld(lifted, half_extents, layer_mask))
+						continue;
 					// Walkable slope: lift vertically so gravity does not push
 					// the character sideways, and kill the gravity-induced
 					// tangential velocity while preserving movement input.
-					result.position.y += (depth + 0.0005f) / normal.y;
+					result.position.y = lifted.y;
 					result.velocity.x = horizontal_before_hull.x;
 					result.velocity.z = horizontal_before_hull.z;
 					result.velocity.y = 0.0f;
