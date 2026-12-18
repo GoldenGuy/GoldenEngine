@@ -68,7 +68,7 @@ PhysicsMoveResult SimulatePlayerMove(Vec3f position, Vec3f velocity,
 
 	Vec3f half_extents(0.35f, 0.85f, 0.35f);
 	PhysicsMoveResult result = GetPhysics().MoveCharacter(position, velocity,
-		half_extents, dt, PLAYER_STEP_HEIGHT, PHYS_LAYER_WORLD);
+		half_extents, dt, PLAYER_STEP_HEIGHT, PHYS_LAYER_WORLD, grounded);
 
 	if (jump_held && !jump_was_held && result.grounded)
 	{

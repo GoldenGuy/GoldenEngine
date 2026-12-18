@@ -129,6 +129,27 @@ void RunEngineSelfTests()
 	t.Check(blocked_pos.z > 8.6f && blocked_pos.z < 8.7f
 		&& blocked_vel.z == 0.0f, "actor stops at wall");
 
+	// Moving under a box top during the horizontal phase must still land on
+	// it. Otherwise the next tick sees a tiny vertical overlap and resolves
+	// the top as a side collision, ejecting the character sideways.
+	PhysicsWorld landing_world;
+	landing_world.AddBox(AABB(Vec3f(0.0f, 0.0f, -1.0f),
+		Vec3f(3.0f, 1.0f, 1.0f)), PHYS_LAYER_WORLD);
+	PhysicsMoveResult edge_landing = landing_world.MoveActor(
+		Vec3f(-0.5f, 1.95f, 0.0f), Vec3f(12.0f, -10.0f, 0.0f),
+		Vec3f(0.35f, 0.85f, 0.35f), 1.0f / 30.0f, PHYS_LAYER_WORLD);
+	t.Check(edge_landing.grounded
+		&& Maths::Abs(edge_landing.position.y - 1.85f) < 0.001f
+		&& Maths::Abs(edge_landing.position.x + 0.1f) < 0.001f,
+		"descending actor lands on box when crossing its edge");
+	PhysicsMoveResult edge_rest = landing_world.MoveActor(
+		edge_landing.position, Vec3f(0.0f, -0.5f, 0.0f),
+		Vec3f(0.35f, 0.85f, 0.35f), 1.0f / 30.0f, PHYS_LAYER_WORLD, true);
+	t.Check(edge_rest.grounded
+		&& Maths::Abs(edge_rest.position.x + 0.1f) < 0.001f
+		&& Maths::Abs(edge_rest.position.y - 1.85f) < 0.001f,
+		"actor stays on box top on the tick after an edge landing");
+
 	// Convex hull collision and stair stepping.
 	PhysicsWorld hull_world;
 	Vec3f[] hull_verts = {
@@ -391,13 +412,13 @@ void RunEngineSelfTests()
 		&& terrain_under_jump.velocity.y == 0.0f,
 		"jumping below terrain stops at its underside");
 	PhysicsMoveResult terrain_land = terrain_world.MoveActor(
-		Vec3f(1, 3.0f, 1), Vec3f(0, -1, 0), actor_half,
+		Vec3f(1, 3.0f, 1), Vec3f(0, -5, 0), actor_half,
 		1.0f / 30.0f, PHYS_LAYER_WORLD);
 	t.Check(terrain_land.grounded && terrain_land.position.y > 2.84f
 		&& terrain_land.position.y < 2.86f, "actor lands on terrain");
 	PhysicsMoveResult terrain_snapped = terrain_world.MoveActor(
 		Vec3f(1, 2.95f, 1), Vec3f(0, -0.1f, 0), actor_half,
-		1.0f / 30.0f, PHYS_LAYER_WORLD);
+		1.0f / 30.0f, PHYS_LAYER_WORLD, true);
 	t.Check(terrain_snapped.grounded
 		&& terrain_snapped.position.y > 2.84f
 		&& terrain_snapped.position.y < 2.86f, "actor snaps down terrain");
@@ -406,6 +427,15 @@ void RunEngineSelfTests()
 		1.0f / 30.0f, PHYS_LAYER_WORLD);
 	t.Check(!terrain_air.grounded && terrain_air.position.y > 3.9f,
 		"actor falls toward terrain");
+	// The snap-down tolerance is for an actor already following a surface.
+	// Falling through it from a short height should not teleport to it.
+	PhysicsMoveResult terrain_short_fall = terrain_world.MoveActor(
+		Vec3f(1, 3.15f, 1), Vec3f(0, -0.5f, 0), actor_half,
+		1.0f / 30.0f, PHYS_LAYER_WORLD);
+	t.Check(!terrain_short_fall.grounded
+		&& terrain_short_fall.position.y > 3.1f
+		&& terrain_short_fall.position.y < 3.15f,
+		"falling actor is not snapped up from a short distance above terrain");
 	PhysicsMoveResult terrain_trigger = terrain_world.MoveActor(
 		Vec3f(1, 3.0f, 1), Vec3f(0, -1, 0), actor_half,
 		1.0f / 30.0f, PHYS_LAYER_TRIGGER);

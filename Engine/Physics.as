@@ -18,7 +18,8 @@ const u16 PHYS_LAYER_ALL     = 0xFFFF;
 const float PHYS_WALKABLE_SLOPE_DEGREES = 40.0f;
 const float PHYS_WALKABLE_SLOPE_COS = 0.76604444f; // cos(40 degrees)
 // Terrain is continuous, so grounded actors may follow a downhill surface
-// even when gravity alone would leave them a few centimetres above it.
+// even when gravity alone would leave them a few centimetres above it. The
+// caller supplies the previous tick's contact state via was_grounded.
 const float PHYS_TERRAIN_SNAP_DOWN = 0.35f;
 const float PHYS_TERRAIN_MAX_CLIMB = 0.5f;
 
@@ -905,7 +906,7 @@ class PhysicsWorld
 
 			body.velocity.y += gravity.y * body.gravity_scale * dt;
 			PhysicsMoveResult result = MoveActor(body.position, body.velocity,
-				body.half_extents, dt, body.mask);
+				body.half_extents, dt, body.mask, body.grounded);
 			body.position = result.position;
 			body.velocity = result.velocity;
 			body.grounded = result.grounded;
@@ -1658,9 +1659,12 @@ class PhysicsWorld
 	// Integrates velocity and resolves against static boxes in two phases:
 	// vertical first, then horizontal. Resolving the axes separately keeps a
 	// character standing on one box from being pushed inside a neighbouring
-	// box when the two boxes share an edge.
+	// box when the two boxes share an edge. was_grounded is the previous
+	// tick's contact state; it allows terrain adhesion without snapping an
+	// airborne actor onto a surface it has not reached yet.
 	PhysicsMoveResult MoveActor(Vec3f position, Vec3f velocity,
-		Vec3f half_extents, float dt, u16 layer_mask = PHYS_LAYER_ALL)
+		Vec3f half_extents, float dt, u16 layer_mask = PHYS_LAYER_ALL,
+		bool was_grounded = false)
 	{
 		PhysicsMoveResult result;
 		result.position = position;
@@ -1760,13 +1764,27 @@ class PhysicsWorld
 			Vec3f pmax = result.position + half_extents;
 
 			float oy = Maths::Min(pmax.y, box.max.y) - Maths::Max(pmin.y, box.min.y);
-			// A body resting exactly on top of a box can produce a tiny
-			// floating-point overlap; never treat that as a side collision.
-			if (oy <= 0.001f) continue;
 			float ox = Maths::Min(pmax.x, box.max.x) - Maths::Max(pmin.x, box.min.x);
 			if (ox <= 0.0f) continue;
 			float oz = Maths::Min(pmax.z, box.max.z) - Maths::Max(pmin.z, box.min.z);
 			if (oz <= 0.0f) continue;
+			// The horizontal move can carry the actor over a top that was not
+			// under its starting footprint. Resolve that landing here; doing
+			// it on the next tick would classify the small vertical overlap as
+			// a side penetration and push the actor by its full overlap.
+			if (velocity.y <= 0.0f
+				&& start_y - half_extents.y >= box.max.y - 0.001f
+				&& pmin.y <= box.max.y + 0.001f)
+			{
+				result.position.y = box.max.y + half_extents.y;
+				if (result.velocity.y < 0.0f) result.velocity.y = 0.0f;
+				result.grounded = true;
+				result.ground_normal = Vec3f(0.0f, 1.0f, 0.0f);
+				continue;
+			}
+			// A body resting exactly on top of a box can produce a tiny
+			// floating-point overlap; never treat that as a side collision.
+			if (oy <= 0.001f) continue;
 
 			Vec3f box_center = (box.min + box.max) * 0.5f;
 			if (ox <= oz)
@@ -1933,7 +1951,7 @@ class PhysicsWorld
 					result.velocity.z = 0.0f;
 				}
 			}
-			else if (!result.grounded && result.velocity.y <= 0.0f
+			else if (was_grounded && !result.grounded && result.velocity.y <= 0.0f
 				&& foot_y - ground_y <= PHYS_TERRAIN_SNAP_DOWN)
 			{
 				result.position.y = ground_y + half_extents.y;
@@ -1952,10 +1970,10 @@ class PhysicsWorld
 	// drop onto the step and keep the result if it made more progress.
 	PhysicsMoveResult MoveCharacter(Vec3f position, Vec3f velocity,
 		Vec3f half_extents, float dt, float step_height,
-		u16 layer_mask = PHYS_LAYER_ALL)
+		u16 layer_mask = PHYS_LAYER_ALL, bool was_grounded = false)
 	{
 		PhysicsMoveResult result = MoveActor(position, velocity, half_extents,
-			dt, layer_mask);
+			dt, layer_mask, was_grounded);
 		if (step_height <= 0.0f || !result.grounded) return result;
 
 		float requested = Vec3f(velocity.x * dt, 0.0f, velocity.z * dt).Length();
