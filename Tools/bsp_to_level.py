@@ -476,6 +476,33 @@ def parse_entity_origin(text, classname: str):
     return None
 
 
+def first_brush_model_brush(models, faces, brushes, brushsides):
+    """Return the first brush record owned by a non-world model.
+
+    VBSP does not store an owner index on dbrush_t. It appends brush-model
+    brushes after the world's brushes, in model order. Find the start of that
+    appended range by matching a submodel's faces to a brush's face planes.
+    """
+    first = len(brushes)
+    for model in models[1:]:
+        firstface = model["firstface"]
+        planes = {
+            faces[i]["planenum"]
+            for i in range(firstface, firstface + model["numfaces"])
+        }
+        if not planes:
+            continue
+        for index, (firstside, numsides, _contents) in enumerate(brushes):
+            sides = {
+                brushsides[i]["planenum"]
+                for i in range(firstside, firstside + numsides)
+                if not brushsides[i]["bevel"]
+            }
+            if sides and sides <= planes:
+                first = min(first, index)
+    return first
+
+
 def material_base_color(texture: str):
     lower = texture.lower()
     palette = [
@@ -700,7 +727,16 @@ def convert(bsp_path, output_path, scale):
     boxes = []
     hulls = []
     play_lo, play_hi = bounds
-    for brush in brushes:
+    # Brush entities (func_brush, func_button, func_illusionary and vehicle
+    # clips here) have their own models. They are not rendered—they are not
+    # even in model 0's face list—and their origins and enabled state are not
+    # evaluated. Treating their brushes as permanent static collision leaves
+    # invisible walls around the map. Only worldspawn brushes belong here.
+    first_model_brush = first_brush_model_brush(
+        models, faces, brushes, brushsides)
+    for brush_index, brush in enumerate(brushes):
+        if brush_index >= first_model_brush:
+            continue
         geom = brush_geometry(brush, bsp, planes, brushsides)
         if geom is None:
             continue
