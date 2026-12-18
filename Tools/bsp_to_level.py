@@ -245,36 +245,63 @@ def pack_lightmaps(faces, atlas_width=2048):
     if not entries:
         return None
 
-    # Reserve (0, 0) as an opaque white texel for faces without baked light.
-    x = 1
+    # Lightmaps are sampled with bilinear filtering, so every tile needs a
+    # gutter filled with duplicated edge texels. Without it, filtering at a
+    # tile edge pulls in empty atlas pixels or neighboring faces (black seams).
+    pad = 4
+    gap = 2
+    white_size = 8
+    tile_sizes = []
+    for face in entries:
+        lm = face["lightmap"]
+        tile_sizes.append((lm["width"] + pad * 2, lm["height"] + pad * 2))
+    widest = max(tw for tw, th in tile_sizes)
+    atlas_width = next_power_of_two(max(atlas_width, white_size + widest + gap + pad * 2))
+
+    # Reserve a white block in the top-left for faces without baked light.
+    x = white_size + gap
     y = 0
     row_height = 0
-    for face in sorted(entries, key=lambda f: -f["lightmap"]["height"]):
+    ordered = sorted(entries, key=lambda f: -f["lightmap"]["height"])
+    for face in ordered:
         lm = face["lightmap"]
-        if x + lm["width"] + 1 > atlas_width:
-            x = 1
-            y += row_height + 1
+        tile_w = lm["width"] + pad * 2
+        tile_h = lm["height"] + pad * 2
+        if x + tile_w > atlas_width:
+            x = white_size + gap
+            y += row_height + gap
             row_height = 0
         face["atlas_rect"] = (x, y)
-        x += lm["width"] + 1
-        row_height = max(row_height, lm["height"])
+        face["atlas_pad"] = pad
+        x += tile_w + gap
+        row_height = max(row_height, tile_h)
 
-    atlas_height = next_power_of_two(max(16, y + row_height + 1))
-    atlas = bytearray(atlas_width * atlas_height * 3)
-    atlas[0:3] = b"\xff\xff\xff"
+    atlas_height = next_power_of_two(max(16, y + row_height + gap))
+    # Empty atlas space is white rather than black: stray samples at the
+    # outermost mip levels should not produce dark lines either.
+    atlas = bytearray(b"\xff" * (atlas_width * atlas_height * 3))
     for face in entries:
         lm = face["lightmap"]
         rect_x, rect_y = face["atlas_rect"]
         w = lm["width"]
-        for row in range(lm["height"]):
-            src = row * w * 3
-            dst = ((rect_y + row) * atlas_width + rect_x) * 3
-            atlas[dst:dst + w * 3] = lm["rgb"][src:src + w * 3]
+        h = lm["height"]
+        tile_w = w + pad * 2
+        tile_h = h + pad * 2
+        src = lm["rgb"]
+        for ty in range(tile_h):
+            sy = min(max(ty - pad, 0), h - 1)
+            for tx in range(tile_w):
+                sx = min(max(tx - pad, 0), w - 1)
+                s = (sy * w + sx) * 3
+                d = ((rect_y + ty) * atlas_width + rect_x + tx) * 3
+                atlas[d:d + 3] = src[s:s + 3]
     return {
         "width": atlas_width,
         "height": atlas_height,
         "rgb": bytes(atlas),
-        "white_uv": (0.5 / atlas_width, 0.5 / atlas_height),
+        "pad": pad,
+        "white_uv": ((white_size * 0.5) / atlas_width,
+                     (white_size * 0.5) / atlas_height),
     }
 
 
@@ -539,6 +566,7 @@ def convert(bsp_path, output_path, scale):
         if atlas is not None and lm is not None:
             color = material_base_color(f["texture"])
             rect_x, rect_y = f["atlas_rect"]
+            pad = f.get("atlas_pad", atlas.get("pad", 0))
             aw, ah = atlas["width"], atlas["height"]
             uvs = []
             for u, v in f["lightmap_uvs"]:
@@ -546,8 +574,8 @@ def convert(bsp_path, output_path, scale):
                         min(1.0 - 0.5 / lm["width"], u))
                 v = max(0.5 / lm["height"],
                         min(1.0 - 0.5 / lm["height"], v))
-                uvs.append(((rect_x + u * lm["width"]) / aw,
-                            (rect_y + v * lm["height"]) / ah))
+                uvs.append(((rect_x + pad + u * lm["width"]) / aw,
+                            (rect_y + pad + v * lm["height"]) / ah))
         elif atlas is not None:
             color = shade_color(f["texture"], normal)
             uvs = [atlas["white_uv"]] * len(pts)

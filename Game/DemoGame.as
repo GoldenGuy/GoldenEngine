@@ -386,6 +386,17 @@ class DemoGame : Game
 		}
 		if (!has_lightmap)
 			material.AddTexture("pixel.png", 0);
+		else
+		{
+			// Lightmaps are low-resolution baked lighting: linear filtering
+			// (and mipmaps at distance) hides luxel edges instead of showing
+			// them as hard pixels.
+			material.SetFlag(SMaterial::BILINEAR_FILTER, true);
+			material.SetFlag(SMaterial::TRILINER_FILTER, true);
+			material.SetFlag(SMaterial::USE_MIP_MAPS, true);
+			material.SetLayerBilinearFilter(0, true);
+			material.SetLayerTrilinearFilter(0, true);
+		}
 		material.SetFlag(SMaterial::COLOR_MASK, true);
 		material.SetFlag(SMaterial::LIGHTING, false);
 		material.SetFlag(SMaterial::ZBUFFER, true);
