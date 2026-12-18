@@ -25,6 +25,7 @@ class DemoGame : Game
 	Vec3f[] spawn_points;
 	LevelData@ level_data;
 	SMesh@ map_mesh;
+	SMesh@ terrain_mesh;
 	u16 local_health = 100;
 	bool local_alive = true;
 	u16 local_kills = 0;
@@ -369,11 +370,14 @@ class DemoGame : Game
 
 	void EnsureMapMesh()
 	{
-		if (map_mesh !is null || level_data is null
-			|| level_data.mesh_vertices.size() == 0)
+		if (map_mesh !is null || terrain_mesh !is null || level_data is null)
 			return;
+		bool has_static = level_data.mesh_vertices.size() >= 3
+			&& level_data.mesh_indices.size() >= 3;
+		bool has_terrain = level_data.terrain_mesh_vertices.size() >= 3
+			&& level_data.terrain_indices.size() >= 3;
+		if (!has_static && !has_terrain) return;
 
-		@map_mesh = SMesh();
 		SMaterial material;
 		material.DisableAllFlags();
 		bool has_lightmap = false;
@@ -410,25 +414,42 @@ class DemoGame : Game
 				material.SetShader(unlit.GetHandle());
 		}
 
-		map_mesh.SetMaterial(material);
-		map_mesh.SetVertex(level_data.mesh_vertices);
-		map_mesh.SetIndices(level_data.mesh_indices);
-		map_mesh.SetDirty(SMesh::VERTEX_INDEX);
-		map_mesh.SetHardwareMapping(SMesh::STATIC);
-		map_mesh.BuildMesh();
+		if (has_static)
+		{
+			@map_mesh = SMesh();
+			map_mesh.SetMaterial(material);
+			map_mesh.SetVertex(level_data.mesh_vertices);
+			map_mesh.SetIndices(level_data.mesh_indices);
+			map_mesh.SetDirty(SMesh::VERTEX_INDEX);
+			map_mesh.SetHardwareMapping(SMesh::STATIC);
+			map_mesh.BuildMesh();
+		}
+		if (has_terrain)
+		{
+			@terrain_mesh = SMesh();
+			terrain_mesh.SetMaterial(material);
+			terrain_mesh.SetVertex(level_data.terrain_mesh_vertices);
+			terrain_mesh.SetIndices(level_data.terrain_indices);
+			terrain_mesh.SetDirty(SMesh::VERTEX_INDEX);
+			terrain_mesh.SetHardwareMapping(SMesh::STATIC);
+			terrain_mesh.BuildMesh();
+		}
 	}
 
 	void RenderMapMesh()
 	{
-		if (level_data is null || level_data.mesh_vertices.size() == 0) return;
+		if (level_data is null
+			|| (level_data.mesh_vertices.size() == 0
+				&& level_data.terrain_mesh_vertices.size() == 0)) return;
 		EnsureMapMesh();
-		if (map_mesh is null) return;
+		if (map_mesh is null && terrain_mesh is null) return;
 
 		float[] identity;
 		Matrix::MakeIdentity(identity);
 		Render::SetModelTransform(identity);
 		SetShaderTint(SColor(0xffffffff));
-		map_mesh.RenderMeshWithMaterial();
+		if (map_mesh !is null) map_mesh.RenderMeshWithMaterial();
+		if (terrain_mesh !is null) terrain_mesh.RenderMeshWithMaterial();
 	}
 
 	void OnPlayerJoinServer(CPlayer@ player)

@@ -3,6 +3,10 @@
 
 The output is a KAG ConfigFile containing:
   mesh_tri_count / mesh_triN   static world triangles with UVs and vertex colours
+  terrain_vertex_count / terrain_vertexN
+                               indexed, displaced terrain vertices with UVs/colours
+  terrain_tri_count / terrain_triN
+                               terrain triangle indices into terrain_vertexN
   box_count / boxN_min/max     axis-aligned brush collision boxes
   hull_count / hullN_*         convex collision hulls for slopes/rotated brushes
   spawn_count / spawnN_pos     info_player_start entities
@@ -11,9 +15,10 @@ The output is a KAG ConfigFile containing:
 The baked style-0 lightmaps are decoded from the BSP lighting lump and packed
 into <map>_lightmap.png next to the level config. Its UVs become the mesh UVs
 and the vertex colours carry the unshaded material base colours; the `unlit`
-shader multiplies both. Only static world geometry is converted. Dynamic
-brushes, entities, props, displacements, VTF materials and Source entity I/O
-are intentionally not handled.
+shader multiplies both. Brush-faced displacements are tessellated with their
+Source vertex offsets and emitted as a separate indexed terrain mesh. Dynamic
+brushes, entities, props, VTF materials and Source entity I/O are intentionally
+not handled.
 """
 
 from __future__ import annotations
@@ -39,6 +44,8 @@ LUMP_SURFEDGES = 13
 LUMP_MODELS = 14
 LUMP_BRUSHES = 18
 LUMP_BRUSHSIDES = 19
+LUMP_DISPINFO = 26
+LUMP_DISP_VERTS = 33
 LUMP_TEXDATA_STRING_DATA = 43
 LUMP_TEXDATA_STRING_TABLE = 44
 
@@ -159,6 +166,16 @@ class Bsp:
             result.append({"planenum": planenum, "texinfo": texinfo,
                            "bevel": bevel})
         return result
+
+    def dispinfos(self):
+        lump = self.lump(LUMP_DISPINFO)
+        return [struct.unpack_from("<3fiii", lump, i)
+                for i in range(0, len(lump), 176)]
+
+    def dispverts(self):
+        lump = self.lump(LUMP_DISP_VERTS)
+        return [struct.unpack_from("<5f", lump, i)
+                for i in range(0, len(lump), 20)]
 
     def entities_text(self):
         return self.lump(LUMP_ENTITIES).decode("ascii", "replace")
@@ -516,6 +533,8 @@ def convert(bsp_path, output_path, scale):
     lighting = bsp.lump(LUMP_LIGHTING)
     brushes = bsp.brushes()
     brushsides = bsp.brushsides()
+    dispinfos = bsp.dispinfos()
+    dispverts = bsp.dispverts()
 
     world = models[0]
     face_list = faces[world["firstface"]:world["firstface"] + world["numfaces"]]
@@ -552,15 +571,20 @@ def convert(bsp_path, output_path, scale):
                                          positions) if lm is not None else None,
             "lightmap_vecs": info["lightmap_vecs"],
             "lm_mins": face["lm_mins"],
+            "dispinfo": face["dispinfo"],
+            "face": face,
         })
 
-    static_faces = raw_faces
+    static_faces = [f for f in raw_faces if f["dispinfo"] < 0]
+    terrain_faces = [f for f in raw_faces if f["dispinfo"] >= 0]
 
     all_points = [p for f in static_faces for p in f["positions"]]
     bounds = transform_bounds(all_points)
     xf = Transform(bounds, scale)
 
-    atlas = pack_lightmaps(static_faces)
+    # Displacements reuse their owning face's baked lightmap. Packing all
+    # faces here keeps the tile order identical to the old flat preview.
+    atlas = pack_lightmaps(raw_faces)
     triangles = []
     for f in static_faces:
         normal = planes[f["planenum"]][0:3]
@@ -588,6 +612,84 @@ def convert(bsp_path, output_path, scale):
         for i in range(1, len(pts) - 1):
             triangles.append((pts[0], pts[i], pts[i + 1],
                               uvs[0], uvs[i], uvs[i + 1], color))
+
+    # Source displacements are tessellated from the four corners of their
+    # owning brush face. Axis 0 walks corner 0 -> corner 1; axis 1 walks
+    # corner 0 -> corner 3. Texture and lightmap coordinates are evaluated on
+    # the *flat* grid (the runtime displacement is added afterwards).
+    terrain_vertices = []
+    terrain_triangles = []
+    for f in terrain_faces:
+        disp = dispinfos[f["dispinfo"]]
+        start, vstart, tstart, power = disp[0:3], disp[3], disp[4], disp[5]
+        if power < 2 or power > 4:
+            raise ValueError(f"unsupported displacement power {power}")
+        if vstart < 0 or vstart + (1 << (2 * power)) > len(dispverts):
+            raise ValueError("displacement vertex range is out of bounds")
+
+        count = (1 << power) + 1
+        p0, p1, p2, p3 = f["positions"][0:4]
+        info = texinfos[f["face"]["texinfo"]]
+        texture, flat_positions, material_uvs = [], [], []
+        for i in range(count):
+            u = i / (count - 1)
+            a = tuple(p0[k] + (p1[k] - p0[k]) * u for k in range(3))
+            b = tuple(p3[k] + (p2[k] - p3[k]) * u for k in range(3))
+            for j in range(count):
+                v = j / (count - 1)
+                flat = tuple(a[k] + (b[k] - a[k]) * v for k in range(3))
+                flat_positions.append(flat)
+
+        _, material_uvs = face_uvs(f["face"], bsp, texinfos, texdatas, names,
+                                   flat_positions)
+        lm = f["lightmap"]
+        if atlas is not None and lm is not None:
+            color = material_base_color(f["texture"])
+            rect_x, rect_y = f["atlas_rect"]
+            pad = f.get("atlas_pad", atlas.get("pad", 0))
+            aw, ah = atlas["width"], atlas["height"]
+            local_uvs = lightmap_uvs(f["face"], info, flat_positions)
+            uvs = []
+            for lmu, lmv in local_uvs:
+                lmu = max(0.5 / lm["width"],
+                          min(1.0 - 0.5 / lm["width"], lmu))
+                lmv = max(0.5 / lm["height"],
+                          min(1.0 - 0.5 / lm["height"], lmv))
+                uvs.append(((rect_x + pad + lmu * lm["width"]) / aw,
+                            (rect_y + pad + lmv * lm["height"]) / ah))
+        elif atlas is not None:
+            color = shade_color(f["texture"], planes[f["planenum"]][0:3])
+            uvs = [atlas["white_uv"]] * len(flat_positions)
+        else:
+            color = shade_color(f["texture"], planes[f["planenum"]][0:3])
+            uvs = material_uvs
+
+        vertex_base = len(terrain_vertices)
+        for idx, flat in enumerate(flat_positions):
+            dispvec = dispverts[vstart + idx]
+            distance = dispvec[3]
+            posed = tuple(flat[k] + dispvec[k] * distance for k in range(3))
+            terrain_vertices.append((xf.apply(posed), uvs[idx], color))
+
+        for i in range(count - 1):
+            for j in range(count - 1):
+                ndx = i * count + j
+                if ndx & 1:
+                    local_tris = (
+                        (ndx, ndx + count, ndx + 1),
+                        (ndx + 1, ndx + count, ndx + count + 1),
+                    )
+                else:
+                    local_tris = (
+                        (ndx, ndx + count, ndx + count + 1),
+                        (ndx, ndx + count + 1, ndx + 1),
+                    )
+                for tri in local_tris:
+                    terrain_triangles.append(
+                        tuple(vertex_base + k for k in tri))
+
+    if len(terrain_vertices) > 65535:
+        raise ValueError("terrain mesh needs more than uint16 indices")
 
     boxes = []
     hulls = []
@@ -657,7 +759,8 @@ def convert(bsp_path, output_path, scale):
 
     lines = [
         f"// Generated by Tools/bsp_to_level.py from {Path(bsp_path).name}",
-        f"// scale={scale}, static_faces={len(static_faces)}, triangles={len(triangles)}",
+        f"// scale={scale}, static_faces={len(static_faces)}, triangles={len(triangles)}, "
+        f"terrain_vertices={len(terrain_vertices)}, terrain_triangles={len(terrain_triangles)}",
         f"mesh_tri_count={len(triangles)}",
     ]
     if atlas is not None:
@@ -669,6 +772,14 @@ def convert(bsp_path, output_path, scale):
                           fuv(uv[0]), fuv(uv[1])))
         parts.append("%02x%02x%02x" % color)
         lines.append(f"mesh_tri{idx}=" + ",".join(parts))
+    lines.append(f"terrain_vertex_count={len(terrain_vertices)}")
+    for idx, (point, uv, color) in enumerate(terrain_vertices):
+        parts = [fnum(point[0]), fnum(point[1]), fnum(point[2]),
+                 fuv(uv[0]), fuv(uv[1]), "%02x%02x%02x" % color]
+        lines.append(f"terrain_vertex{idx}=" + ",".join(parts))
+    lines.append(f"terrain_tri_count={len(terrain_triangles)}")
+    for idx, (a, b, c) in enumerate(terrain_triangles):
+        lines.append(f"terrain_tri{idx}={a},{b},{c}")
     lines.append(f"box_count={len(boxes)}")
     for idx, (lo, hi) in enumerate(boxes):
         lines.append(f"box{idx}_min=" + ",".join(fnum(v) for v in lo))
@@ -695,6 +806,7 @@ def convert(bsp_path, output_path, scale):
                   atlas["width"], atlas["height"], atlas["rgb"])
     print(
         f"wrote {output_path}: faces={len(static_faces)} triangles={len(triangles)} "
+        f"terrain_vertices={len(terrain_vertices)} terrain_triangles={len(terrain_triangles)} "
         f"boxes={len(boxes)} hulls={len(hulls)} spawns={len(spawns)} "
         f"lightmap={'%dx%d' % (atlas['width'], atlas['height']) if atlas else 'none'}"
     )

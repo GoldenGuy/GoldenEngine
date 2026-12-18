@@ -251,6 +251,105 @@ void RunEngineSelfTests()
 		&& decoded.Has(InputBit::fire1)
 		&& !decoded.Has(InputBit::back), "input state round-trip");
 
+	// Displaced terrain: indexed triangle mesh, height queries, footprint
+	// overlap, hitscan rays and actor support on flat and sloped ground.
+	PhysicsWorld terrain_world;
+	Vec3f[] flat_verts = {
+		Vec3f(-4, 2, -4), Vec3f(4, 2, -4),
+		Vec3f(-4, 2, 4), Vec3f(4, 2, 4)
+	};
+	uint16[] flat_indices = { 0, 2, 1, 1, 2, 3 };
+	int terrain_id = terrain_world.AddTerrain(flat_verts, flat_indices,
+		PHYS_LAYER_WORLD);
+	t.Check(terrain_id > 0 && terrain_world.TerrainCount() == 1,
+		"terrain registered");
+	float terrain_h = 0.0f;
+	Vec3f terrain_n;
+	t.Check(terrain_world.GetTerrain(0).TopHeight(1.0f, -2.5f,
+		terrain_h, terrain_n) && terrain_h > 1.999f && terrain_h < 2.001f,
+		"terrain height query");
+	t.Check(terrain_world.PointBlocked(Vec3f(1, 1.9f, 1)),
+		"terrain blocks inside point");
+	t.Check(!terrain_world.PointBlocked(Vec3f(1, 2.1f, 1)),
+		"terrain leaves above space free");
+	PhysicsHit@ terrain_ray = terrain_world.Raycast(Vec3f(1, 5, 1),
+		Vec3f(1, 0, 1), PHYS_LAYER_WORLD);
+	t.Check(terrain_ray !is null && terrain_ray.hit
+		&& terrain_ray.box_id == terrain_id
+		&& terrain_ray.point.y > 1.999f && terrain_ray.point.y < 2.001f,
+		"ray hits terrain");
+	int[] terrain_overlap = terrain_world.QueryAABB(
+		AABB(Vec3f(0, 1.5f, 0), Vec3f(1, 2.5f, 1)), PHYS_LAYER_WORLD);
+	bool terrain_found = false;
+	for (uint i = 0; i < terrain_overlap.size(); i++)
+		if (terrain_overlap[i] == terrain_id) terrain_found = true;
+	t.Check(terrain_found, "query finds terrain");
+	int terrain_overlap_id = 0;
+	t.Check(terrain_world.OverlapAABB(
+		AABB(Vec3f(0, 1.5f, 0), Vec3f(1, 2.5f, 1)), terrain_overlap_id,
+		PHYS_LAYER_WORLD) && terrain_overlap_id == terrain_id,
+		"overlap finds terrain");
+	t.Check(!terrain_world.OverlapAABB(
+		AABB(Vec3f(0, 2.1f, 0), Vec3f(1, 3, 1)), terrain_overlap_id,
+		PHYS_LAYER_WORLD), "terrain leaves air free");
+	t.Check(!terrain_world.OverlapAABB(
+		AABB(Vec3f(0, 1.5f, 0), Vec3f(1, 2.5f, 1)), terrain_overlap_id,
+		PHYS_LAYER_TRIGGER), "terrain respects layer mask");
+	PhysicsMoveResult terrain_land = terrain_world.MoveActor(
+		Vec3f(1, 3.0f, 1), Vec3f(0, -1, 0), Vec3f(0.35f, 0.85f, 0.35f),
+		1.0f / 30.0f, PHYS_LAYER_WORLD);
+	t.Check(terrain_land.grounded && terrain_land.position.y > 2.84f
+		&& terrain_land.position.y < 2.86f, "actor lands on terrain");
+	PhysicsMoveResult terrain_snapped = terrain_world.MoveActor(
+		Vec3f(1, 2.95f, 1), Vec3f(0, -0.1f, 0), Vec3f(0.35f, 0.85f, 0.35f),
+		1.0f / 30.0f, PHYS_LAYER_WORLD);
+	t.Check(terrain_snapped.grounded
+		&& terrain_snapped.position.y > 2.84f
+		&& terrain_snapped.position.y < 2.86f, "actor snaps down terrain");
+	PhysicsMoveResult terrain_air = terrain_world.MoveActor(
+		Vec3f(1, 4.0f, 1), Vec3f(0, -1, 0), Vec3f(0.35f, 0.85f, 0.35f),
+		1.0f / 30.0f, PHYS_LAYER_WORLD);
+	t.Check(!terrain_air.grounded && terrain_air.position.y > 3.9f,
+		"actor falls toward terrain");
+	PhysicsMoveResult terrain_trigger = terrain_world.MoveActor(
+		Vec3f(1, 3.0f, 1), Vec3f(0, -1, 0), Vec3f(0.35f, 0.85f, 0.35f),
+		1.0f / 30.0f, PHYS_LAYER_TRIGGER);
+	t.Check(!terrain_trigger.grounded || terrain_trigger.position.y < 2.0f,
+		"terrain respects mover layer");
+	PhysicsHit@ terrain_trigger_ray = terrain_world.Raycast(Vec3f(1, 1.0f, 1),
+		Vec3f(1, 3.0f, 1), PHYS_LAYER_TRIGGER);
+	t.Check(terrain_trigger_ray !is null && !terrain_trigger_ray.hit,
+		"terrain ray respects layer");
+
+	PhysicsWorld terrain_ramp_world;
+	Vec3f[] ramp_terrain_verts = {
+		Vec3f(0, 0, -2), Vec3f(4, 2, -2),
+		Vec3f(0, 0, 2), Vec3f(4, 2, 2)
+	};
+	terrain_ramp_world.AddTerrain(ramp_terrain_verts, flat_indices,
+		PHYS_LAYER_WORLD);
+	t.Check(terrain_ramp_world.GetTerrain(0).TopHeight(1.0f, 0.0f,
+		terrain_h, terrain_n) && Maths::Abs(terrain_h - 0.5f) < 0.001f
+		&& terrain_n.y > 0.89f && terrain_n.y < 0.9f,
+		"terrain slope height and normal");
+	Vec3f ramp_slope_pos(1.0f, 1.35f, 0.0f);
+	Vec3f ramp_slope_vel;
+	for (int i = 0; i < 30; i++)
+	{
+		ramp_slope_vel.x = 2.0f;
+		ramp_slope_vel.y -= 25.0f / 30.0f;
+		PhysicsMoveResult r = terrain_ramp_world.MoveActor(ramp_slope_pos,
+			ramp_slope_vel, Vec3f(0.35f, 0.85f, 0.35f), 1.0f / 30.0f,
+			PHYS_LAYER_WORLD);
+		ramp_slope_pos = r.position;
+		ramp_slope_vel = r.velocity;
+	}
+	t.Check(ramp_slope_pos.x > 2.7f && ramp_slope_pos.x < 3.1f,
+		"actor climbs walkable terrain slope");
+	t.Check(Maths::Abs(ramp_slope_pos.y - 0.85f
+		- ramp_slope_pos.x * 0.5f) < 0.05f,
+		"actor follows terrain slope height");
+
 	Print("[GE] self-test " + t.passed + "/" + (t.passed + t.failed)
 		+ " passed", t.failed == 0 ? PrintColor::GRN : PrintColor::RED);
 }

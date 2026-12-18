@@ -12,6 +12,8 @@
 //   spinner_count, spinnerN_pos=x,y,z
 //   spawn_count, spawnN_pos=x,y,z
 //   mesh_tri_count, mesh_triN=x,y,z,u,v,x,y,z,u,v,x,y,z,u,v,rrggbb
+//   terrain_vertex_count, terrain_vertexN=x,y,z,u,v,rrggbb (indexed mesh)
+//   terrain_tri_count, terrain_triN=a,b,c (indices into terrain_vertexN)
 //   lightmap_file=gm_construct_lightmap.png (optional, relative to level folder)
 
 class LevelObject
@@ -39,6 +41,9 @@ class LevelData
 	Vec3f[] spawns;
 	Vertex[] mesh_vertices;
 	uint16[] mesh_indices;
+	Vec3f[] terrain_vertices;
+	uint16[] terrain_indices;
+	Vertex[] terrain_mesh_vertices;
 	string lightmap_file;
 	string lightmap_path;
 };
@@ -205,6 +210,59 @@ LevelData@ LoadLevelConfig(const string&in path)
 				level.mesh_indices.insertLast(uint16(base_index + k));
 			}
 		}
+	}
+
+	// Displaced terrain is one indexed mesh shared by rendering and physics.
+	// Positions/indices load on both sides; vertex colour/UV data only on the
+	// client that draws them. The separate mesh keeps all indices uint16.
+	int terrain_vertex_count = cfg.read_s32("terrain_vertex_count", 0);
+	int terrain_tri_count = cfg.read_s32("terrain_tri_count", 0);
+	if (terrain_vertex_count > 65535)
+	{
+		Print("[GE] level: terrain vertex limit exceeded", PrintColor::RED);
+	}
+	else if (terrain_vertex_count > 0 && terrain_tri_count > 0)
+	{
+		for (int i = 0; i < terrain_vertex_count; i++)
+		{
+			string text = cfg.read_string("terrain_vertex" + i);
+			string[]@ parts = text.split(",");
+			if (parts is null || parts.size() < 6) continue;
+			float x = float(parseFloat(parts[0]));
+			float y = float(parseFloat(parts[1]));
+			float z = float(parseFloat(parts[2]));
+			level.terrain_vertices.insertLast(Vec3f(x, y, z));
+			if (isClient())
+			{
+				uint color_value = 0xff000000
+					| uint(parseInt(parts[5], 16));
+				Vertex vertex(x, y, z, float(parseFloat(parts[3])),
+					float(parseFloat(parts[4])), SColor(color_value));
+				level.terrain_mesh_vertices.insertLast(vertex);
+			}
+		}
+		for (int i = 0; i < terrain_tri_count; i++)
+		{
+			string text = cfg.read_string("terrain_tri" + i);
+			string[]@ parts = text.split(",");
+			if (parts is null || parts.size() < 3) continue;
+			int a = parseInt(parts[0]);
+			int b = parseInt(parts[1]);
+			int c = parseInt(parts[2]);
+			if (a < 0 || b < 0 || c < 0
+				|| a >= int(level.terrain_vertices.size())
+				|| b >= int(level.terrain_vertices.size())
+				|| c >= int(level.terrain_vertices.size()))
+				continue;
+			level.terrain_indices.insertLast(uint16(a));
+			level.terrain_indices.insertLast(uint16(b));
+			level.terrain_indices.insertLast(uint16(c));
+		}
+		Print("[GE] level: terrain vertices="
+			+ level.terrain_vertices.size() + " triangles="
+			+ (level.terrain_indices.size() / 3) + (isClient()
+				? " render_vertices=" + level.terrain_mesh_vertices.size()
+				: ""));
 	}
 
 	return level;

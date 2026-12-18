@@ -15,6 +15,10 @@ const u16 PHYS_LAYER_ALL     = 0xFFFF;
 // walkable: gravity will not make a character slide down them.
 const float PHYS_WALKABLE_SLOPE_DEGREES = 40.0f;
 const float PHYS_WALKABLE_SLOPE_COS = 0.76604444f; // cos(40 degrees)
+// Terrain is continuous, so grounded actors may follow a downhill surface
+// even when gravity alone would leave them a few centimetres above it.
+const float PHYS_TERRAIN_SNAP_DOWN = 0.35f;
+const float PHYS_TERRAIN_MAX_CLIMB = 0.5f;
 
 class PhysicsBox
 {
@@ -103,6 +107,239 @@ class PhysicsHull
 				}
 			}
 		}
+	}
+};
+
+// Static terrain surface, stored as an indexed triangle mesh and bucketed in
+// XZ cells. Source displacements are heightfields (at most one surface above
+// any XZ point), so vertical sampling and triangle ray hits are enough for
+// actor support and hitscan queries.
+class PhysicsTerrain
+{
+	Vec3f[] vertices;
+	uint[] triangles;
+	int[] cell_start;
+	int[] cell_triangles;
+	Vec3f bounds_min;
+	Vec3f bounds_max;
+	float inv_cell = 1.0f / 4.0f;
+	int cells_x = 0;
+	int cells_z = 0;
+	u16 layer = PHYS_LAYER_WORLD;
+	int id = 0;
+
+	bool Build(Vec3f[]@ in_vertices, uint16[]@ in_indices, u16 _layer, int _id)
+	{
+		vertices.resize(0);
+		for (uint i = 0; i < in_vertices.size(); i++)
+			vertices.insertLast(in_vertices[i]);
+		triangles.resize(0);
+		for (uint i = 0; i + 2 < in_indices.size(); i += 3)
+		{
+			uint a = in_indices[i];
+			uint b = in_indices[i + 1];
+			uint c = in_indices[i + 2];
+			if (a >= vertices.size() || b >= vertices.size()
+				|| c >= vertices.size())
+				continue;
+			triangles.insertLast(a);
+			triangles.insertLast(b);
+			triangles.insertLast(c);
+		}
+		layer = _layer;
+		id = _id;
+		uint tri_count = triangles.size() / 3;
+		if (vertices.size() == 0 || tri_count == 0) return false;
+
+		bounds_min = vertices[0];
+		bounds_max = vertices[0];
+		for (uint i = 1; i < vertices.size(); i++)
+		{
+			bounds_min.x = Maths::Min(bounds_min.x, vertices[i].x);
+			bounds_min.y = Maths::Min(bounds_min.y, vertices[i].y);
+			bounds_min.z = Maths::Min(bounds_min.z, vertices[i].z);
+			bounds_max.x = Maths::Max(bounds_max.x, vertices[i].x);
+			bounds_max.y = Maths::Max(bounds_max.y, vertices[i].y);
+			bounds_max.z = Maths::Max(bounds_max.z, vertices[i].z);
+		}
+		cells_x = int((bounds_max.x - bounds_min.x) * inv_cell) + 1;
+		cells_z = int((bounds_max.z - bounds_min.z) * inv_cell) + 1;
+		if (cells_x < 1) cells_x = 1;
+		if (cells_z < 1) cells_z = 1;
+		int cell_count = cells_x * cells_z;
+		cell_start.resize(cell_count + 1);
+		for (int i = 0; i <= cell_count; i++) cell_start[i] = 0;
+
+		// Count triangle references per cell, then prefix-sum into an offset
+		// table. The second pass fills the compact reference array.
+		for (uint t = 0; t < tri_count; t++)
+		{
+			int a = int(triangles[t * 3]);
+			int b = int(triangles[t * 3 + 1]);
+			int c = int(triangles[t * 3 + 2]);
+			Vec3f va = vertices[a], vb = vertices[b], vc = vertices[c];
+			int x0 = int((Maths::Min(va.x, Maths::Min(vb.x, vc.x))
+				- bounds_min.x) * inv_cell);
+			int x1 = int((Maths::Max(va.x, Maths::Max(vb.x, vc.x))
+				- bounds_min.x) * inv_cell);
+			int z0 = int((Maths::Min(va.z, Maths::Min(vb.z, vc.z))
+				- bounds_min.z) * inv_cell);
+			int z1 = int((Maths::Max(va.z, Maths::Max(vb.z, vc.z))
+				- bounds_min.z) * inv_cell);
+			if (x0 < 0) x0 = 0;
+			if (z0 < 0) z0 = 0;
+			if (x1 >= cells_x) x1 = cells_x - 1;
+			if (z1 >= cells_z) z1 = cells_z - 1;
+			for (int z = z0; z <= z1; z++)
+				for (int x = x0; x <= x1; x++)
+					cell_start[z * cells_x + x + 1]++;
+		}
+		for (int i = 0; i < cell_count; i++)
+			cell_start[i + 1] += cell_start[i];
+		cell_triangles.resize(cell_start[cell_count]);
+		int[] cursor;
+		cursor.resize(cell_count);
+		for (int i = 0; i < cell_count; i++) cursor[i] = cell_start[i];
+		for (uint t = 0; t < tri_count; t++)
+		{
+			int a = int(triangles[t * 3]);
+			int b = int(triangles[t * 3 + 1]);
+			int c = int(triangles[t * 3 + 2]);
+			Vec3f va = vertices[a], vb = vertices[b], vc = vertices[c];
+			int x0 = int((Maths::Min(va.x, Maths::Min(vb.x, vc.x))
+				- bounds_min.x) * inv_cell);
+			int x1 = int((Maths::Max(va.x, Maths::Max(vb.x, vc.x))
+				- bounds_min.x) * inv_cell);
+			int z0 = int((Maths::Min(va.z, Maths::Min(vb.z, vc.z))
+				- bounds_min.z) * inv_cell);
+			int z1 = int((Maths::Max(va.z, Maths::Max(vb.z, vc.z))
+				- bounds_min.z) * inv_cell);
+			if (x0 < 0) x0 = 0;
+			if (z0 < 0) z0 = 0;
+			if (x1 >= cells_x) x1 = cells_x - 1;
+			if (z1 >= cells_z) z1 = cells_z - 1;
+			for (int z = z0; z <= z1; z++)
+				for (int x = x0; x <= x1; x++)
+				{
+					int cell = z * cells_x + x;
+					cell_triangles[cursor[cell]] = int(t);
+					cursor[cell]++;
+				}
+		}
+		return true;
+	}
+
+	// Highest terrain surface in the column containing (x,z). Returns false
+	// outside the mesh footprint or in a hole.
+	bool TopHeight(float x, float z, float&out height, Vec3f&out normal) const
+	{
+		if (cells_x <= 0 || cells_z <= 0
+			|| x < bounds_min.x || x > bounds_max.x
+			|| z < bounds_min.z || z > bounds_max.z)
+			return false;
+		int ix = int((x - bounds_min.x) * inv_cell);
+		int iz = int((z - bounds_min.z) * inv_cell);
+		if (ix < 0) ix = 0;
+		if (iz < 0) iz = 0;
+		if (ix >= cells_x) ix = cells_x - 1;
+		if (iz >= cells_z) iz = cells_z - 1;
+		int cell = iz * cells_x + ix;
+		bool found = false;
+		float best_y = -1000000000.0f;
+		Vec3f best_normal(0.0f, 1.0f, 0.0f);
+		for (int p = cell_start[cell]; p < cell_start[cell + 1]; p++)
+		{
+			int t = cell_triangles[p] * 3;
+			Vec3f a = vertices[int(triangles[t])];
+			Vec3f b = vertices[int(triangles[t + 1])];
+			Vec3f c = vertices[int(triangles[t + 2])];
+			float den = (b.z - c.z) * (a.x - c.x)
+				+ (c.x - b.x) * (a.z - c.z);
+			if (Maths::Abs(den) < 0.000001f) continue;
+			float wa = ((b.z - c.z) * (x - c.x)
+				+ (c.x - b.x) * (z - c.z)) / den;
+			float wb = ((c.z - a.z) * (x - c.x)
+				+ (a.x - c.x) * (z - c.z)) / den;
+			float wc = 1.0f - wa - wb;
+			if (wa < -0.0001f || wb < -0.0001f || wc < -0.0001f)
+				continue;
+			float y = wa * a.y + wb * b.y + wc * c.y;
+			if (y <= best_y) continue;
+			Vec3f n = PhysCross(b - a, c - a);
+			if (n.y < 0.0f) n = n * -1.0f;
+			if (n.Length() < 0.000001f) continue;
+			n.Normalize();
+			best_y = y;
+			best_normal = n;
+			found = true;
+		}
+		if (!found) return false;
+		height = best_y;
+		normal = best_normal;
+		return true;
+	}
+
+	bool Contains(Vec3f point) const
+	{
+		float height = 0.0f;
+		Vec3f normal;
+		if (!TopHeight(point.x, point.z, height, normal)) return false;
+		return point.y <= height + 0.0001f;
+	}
+
+	// Nearest triangle intersection along a segment. Segment direction is
+	// intentionally two-sided because terrain is also visible from below.
+	bool Raycast(Vec3f start, Vec3f end, float&out hit_t,
+		Vec3f&out hit_normal) const
+	{
+		Vec3f delta = end - start;
+		float best = 1.0f;
+		bool found = false;
+		float dminx = Maths::Min(start.x, end.x);
+		float dmaxx = Maths::Max(start.x, end.x);
+		float dminy = Maths::Min(start.y, end.y);
+		float dmaxy = Maths::Max(start.y, end.y);
+		float dminz = Maths::Min(start.z, end.z);
+		float dmaxz = Maths::Max(start.z, end.z);
+		uint tri_count = triangles.size() / 3;
+		for (uint i = 0; i < tri_count; i++)
+		{
+			Vec3f a = vertices[int(triangles[i * 3])];
+			Vec3f b = vertices[int(triangles[i * 3 + 1])];
+			Vec3f c = vertices[int(triangles[i * 3 + 2])];
+			if (Maths::Max(a.x, Maths::Max(b.x, c.x)) < dminx
+				|| Maths::Min(a.x, Maths::Min(b.x, c.x)) > dmaxx
+				|| Maths::Max(a.y, Maths::Max(b.y, c.y)) < dminy
+				|| Maths::Min(a.y, Maths::Min(b.y, c.y)) > dmaxy
+				|| Maths::Max(a.z, Maths::Max(b.z, c.z)) < dminz
+				|| Maths::Min(a.z, Maths::Min(b.z, c.z)) > dmaxz)
+				continue;
+			Vec3f edge1 = b - a;
+			Vec3f edge2 = c - a;
+			Vec3f pvec = PhysCross(delta, edge2);
+			float det = PhysDot(edge1, pvec);
+			if (Maths::Abs(det) < 0.0000001f) continue;
+			float inv = 1.0f / det;
+			Vec3f tvec = start - a;
+			float u = PhysDot(tvec, pvec) * inv;
+			if (u < -0.0001f || u > 1.0001f) continue;
+			Vec3f qvec = PhysCross(tvec, edge1);
+			float v = PhysDot(delta, qvec) * inv;
+			if (v < -0.0001f || u + v > 1.0001f) continue;
+			float tt = PhysDot(edge2, qvec) * inv;
+			if (tt < -0.0001f || tt > best) continue;
+			if (tt < 0.0f) tt = 0.0f;
+			Vec3f n = PhysCross(edge1, edge2);
+			if (n.Length() < 0.000001f) continue;
+			n.Normalize();
+			if (PhysDot(n, delta) > 0.0f) n = n * -1.0f;
+			best = tt;
+			hit_normal = n;
+			found = true;
+		}
+		if (!found) return false;
+		hit_t = best;
+		return true;
 	}
 };
 
@@ -337,6 +574,7 @@ class PhysicsWorld
 {
 	private PhysicsBox@[] boxes;
 	private PhysicsHull@[] hulls;
+	private PhysicsTerrain@[] terrains;
 	private PhysicsBody@[] bodies;
 	private int next_id = 1;
 	private uint geometry_revision = 0;
@@ -346,6 +584,7 @@ class PhysicsWorld
 	{
 		boxes.resize(0);
 		hulls.resize(0);
+		terrains.resize(0);
 		bodies.resize(0);
 		next_id = 1;
 		geometry_revision++;
@@ -476,6 +715,7 @@ class PhysicsWorld
 
 	uint BoxCount() const { return boxes.size(); }
 	uint HullCount() const { return hulls.size(); }
+	uint TerrainCount() const { return terrains.size(); }
 	uint BodyCount() const { return bodies.size(); }
 	uint Revision() const { return geometry_revision; }
 	PhysicsBox@ GetBox(uint index) const
@@ -487,6 +727,11 @@ class PhysicsWorld
 	{
 		if (index >= hulls.size()) return null;
 		return @hulls[index];
+	}
+	PhysicsTerrain@ GetTerrain(uint index) const
+	{
+		if (index >= terrains.size()) return null;
+		return @terrains[index];
 	}
 	PhysicsBody@ GetBody(uint index) const
 	{
@@ -504,6 +749,20 @@ class PhysicsWorld
 		next_id++;
 		hulls.insertLast(entry);
 		SortHulls();
+		geometry_revision++;
+		return entry.id;
+	}
+
+	// Adds a static indexed terrain surface. The arrays are copied into the
+	// collider and bucketed in XZ cells for constant-time column sampling.
+	int AddTerrain(Vec3f[]@ vertices, uint16[]@ indices,
+		u16 layer = PHYS_LAYER_WORLD)
+	{
+		if (vertices.size() == 0 || indices.size() < 3) return 0;
+		PhysicsTerrain@ entry = PhysicsTerrain();
+		if (!entry.Build(vertices, indices, layer, next_id)) return 0;
+		next_id++;
+		terrains.insertLast(entry);
 		geometry_revision++;
 		return entry.id;
 	}
@@ -550,11 +809,46 @@ class PhysicsWorld
 		return (entry.layer & mask) != 0;
 	}
 
+	private bool LayerMatchesTerrain(const PhysicsTerrain@ entry, u16 mask) const
+	{
+		return (entry.layer & mask) != 0;
+	}
+
 	private bool BoundsOverlap(AABB a, AABB b) const
 	{
 		return a.min.x <= b.max.x && a.max.x >= b.min.x
 			&& a.min.y <= b.max.y && a.max.y >= b.min.y
 			&& a.min.z <= b.max.z && a.max.z >= b.min.z;
+	}
+
+	// Terrain is solid below its surface. A 3x3 footprint sample is enough
+	// for placement and raised-step probes; actor support uses exact XZ
+	// column sampling instead.
+	private bool TerrainOverlapsAABB(const PhysicsTerrain@ entry, AABB query,
+		float eps) const
+	{
+		if (query.max.x < entry.bounds_min.x
+			|| query.min.x > entry.bounds_max.x
+			|| query.max.z < entry.bounds_min.z
+			|| query.min.z > entry.bounds_max.z
+			|| query.max.y <= entry.bounds_min.y + eps)
+			return false;
+		float dx = (query.max.x - query.min.x) * 0.5f;
+		float dz = (query.max.z - query.min.z) * 0.5f;
+		for (int zi = 0; zi < 3; zi++)
+		{
+			for (int xi = 0; xi < 3; xi++)
+			{
+				float height = 0.0f;
+				Vec3f normal;
+				if (!entry.TopHeight(query.min.x + dx * xi,
+					query.min.z + dz * zi, height, normal))
+					continue;
+				if (height > query.min.y + eps)
+					return true;
+			}
+		}
+		return false;
 	}
 
 	// Cheap point test for hitscan/projectile collision against the same world
@@ -585,6 +879,12 @@ class PhysicsWorld
 				|| point.z < entry.bounds.min.z || point.z > entry.bounds.max.z)
 				continue;
 			if (PhysHullContains(entry, point)) return true;
+		}
+		for (uint i = 0; i < terrains.size(); i++)
+		{
+			PhysicsTerrain@ entry = terrains[i];
+			if (!LayerMatchesTerrain(entry, layer_mask)) continue;
+			if (entry.Contains(point)) return true;
 		}
 		return false;
 	}
@@ -635,6 +935,35 @@ class PhysicsWorld
 			if (!RayHull(start, end, entry, t, normal)) continue;
 			if (best.hit && t >= best.t) continue;
 
+			best.hit = true;
+			best.t = t;
+			best.distance = length * t;
+			best.point = start + delta * t;
+			best.normal = normal;
+			best.box_id = entry.id;
+		}
+
+		for (uint i = 0; i < terrains.size(); i++)
+		{
+			PhysicsTerrain@ entry = terrains[i];
+			if (!LayerMatchesTerrain(entry, layer_mask)) continue;
+			if (entry.Contains(start))
+			{
+				if (!best.hit || best.t > 0.0f)
+				{
+					best.hit = true;
+					best.t = 0.0f;
+					best.distance = 0.0f;
+					best.point = start;
+					best.normal = Vec3f(0.0f, 1.0f, 0.0f);
+					best.box_id = entry.id;
+				}
+				continue;
+			}
+			float t = 0.0f;
+			Vec3f normal;
+			if (!entry.Raycast(start, end, t, normal)) continue;
+			if (best.hit && t >= best.t) continue;
 			best.hit = true;
 			best.t = t;
 			best.distance = length * t;
@@ -737,6 +1066,13 @@ class PhysicsWorld
 			if (BoundsOverlap(entry.bounds, bounds))
 				results.insertLast(entry.id);
 		}
+		for (uint i = 0; i < terrains.size(); i++)
+		{
+			PhysicsTerrain@ entry = terrains[i];
+			if (!LayerMatchesTerrain(entry, layer_mask)) continue;
+			if (TerrainOverlapsAABB(entry, bounds, 0.0005f))
+				results.insertLast(entry.id);
+		}
 		return results;
 	}
 
@@ -765,6 +1101,16 @@ class PhysicsWorld
 			Vec3f normal;
 			float depth;
 			if (PhysicsHullSAT(center, half, entry, normal, depth))
+			{
+				box_id = entry.id;
+				return true;
+			}
+		}
+		for (uint i = 0; i < terrains.size(); i++)
+		{
+			PhysicsTerrain@ entry = terrains[i];
+			if (!LayerMatchesTerrain(entry, layer_mask)) continue;
+			if (TerrainOverlapsAABB(entry, bounds, 0.0005f))
 			{
 				box_id = entry.id;
 				return true;
@@ -814,6 +1160,12 @@ class PhysicsWorld
 			if (PhysicsHullSAT(position, half_extents, entry, normal, depth)
 				&& depth > 0.001f)
 				return true;
+		}
+		for (uint i = 0; i < terrains.size(); i++)
+		{
+			PhysicsTerrain@ entry = terrains[i];
+			if (!LayerMatchesTerrain(entry, layer_mask)) continue;
+			if (TerrainOverlapsAABB(entry, query, 0.001f)) return true;
 		}
 		return false;
 	}
@@ -997,6 +1349,67 @@ class PhysicsWorld
 				query = AABB(probe_min, probe_max);
 			}
 			if (!touched) break;
+		}
+
+		// ---- displaced terrain -------------------------------------------
+		// Terrain is a single-valued XZ heightfield. Vertical contact follows
+		// the same walkable/steep rule as hulls; downhill walking also snaps
+		// to a nearby surface so the character does not skip down each slope.
+		for (uint i = 0; i < terrains.size(); i++)
+		{
+			PhysicsTerrain@ entry = terrains[i];
+			if (!LayerMatchesTerrain(entry, layer_mask)) continue;
+			float ground_y = 0.0f;
+			Vec3f normal;
+			if (!entry.TopHeight(result.position.x, result.position.z,
+				ground_y, normal))
+				continue;
+			float foot_y = result.position.y - half_extents.y;
+			if (foot_y < ground_y - 0.0005f)
+			{
+				float penetration = ground_y - foot_y;
+				float climbed = ground_y - (start_y - half_extents.y);
+				if (normal.y >= PHYS_WALKABLE_SLOPE_COS
+					&& climbed <= PHYS_TERRAIN_MAX_CLIMB)
+				{
+					result.position.y = ground_y + half_extents.y;
+					if (result.velocity.y < 0.0f) result.velocity.y = 0.0f;
+					result.grounded = true;
+					if (normal.y > result.ground_normal.y)
+						result.ground_normal = normal;
+				}
+				else if (normal.y > 0.05f)
+				{
+					result.position += normal
+						* ((penetration + 0.0005f) / normal.y);
+					float vn = PhysDot(result.velocity, normal);
+					if (vn < 0.0f) result.velocity -= normal * vn;
+					if (normal.y > 0.5f)
+					{
+						result.grounded = true;
+						if (normal.y > result.ground_normal.y)
+							result.ground_normal = normal;
+					}
+				}
+				else
+				{
+					// A near-vertical face too tall to step: undo the
+					// horizontal move rather than teleporting up the cliff.
+					result.position.x = position.x;
+					result.position.z = position.z;
+					result.velocity.x = 0.0f;
+					result.velocity.z = 0.0f;
+				}
+			}
+			else if (!result.grounded && result.velocity.y <= 0.0f
+				&& foot_y - ground_y <= PHYS_TERRAIN_SNAP_DOWN)
+			{
+				result.position.y = ground_y + half_extents.y;
+				result.velocity.y = 0.0f;
+				result.grounded = true;
+				if (normal.y > result.ground_normal.y)
+					result.ground_normal = normal;
+			}
 		}
 
 		return result;

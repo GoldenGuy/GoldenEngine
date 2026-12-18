@@ -34,6 +34,10 @@ void ApplyLevelPhysics(LevelData@ level)
 		GetPhysics().AddHull(hull.vertices, hull.normals, hull.offsets,
 			hull.layer);
 	}
+	if (level.terrain_vertices.size() >= 3
+		&& level.terrain_indices.size() >= 3)
+		GetPhysics().AddTerrain(level.terrain_vertices, level.terrain_indices,
+			PHYS_LAYER_WORLD);
 }
 
 void SpawnLevelWorld(Game@ game, LevelData@ level)
