@@ -1,10 +1,10 @@
 
-// Level selection. BSP maps are converted into Game/Maps/<map>/level.cfg by
+// Level selection. BSP maps are converted into Game/Maps/<map>/<map>_level.cfg by
 // Tools/bsp_to_level.py. Physics is loaded on both sides so client prediction
 // sees the same world as the server.
 
-const string DEMO_LEVEL_PATH = "Game/Maps/gm_construct_13_v3/level.cfg";
-const string DEMO_LEVEL_DIR = "Game/Maps/gm_construct_13_v3/";
+const string DEMO_LEVEL_PATH = "Game/Maps/gm_construct/gm_construct_level.cfg";
+const string DEMO_LEVEL_DIR = "Game/Maps/gm_construct/";
 const string FALLBACK_LEVEL_PATH = "Game/Maps/arena.cfg";
 
 LevelData@ LoadDemoLevel()

@@ -12,7 +12,7 @@
 //   spinner_count, spinnerN_pos=x,y,z
 //   spawn_count, spawnN_pos=x,y,z
 //   mesh_tri_count, mesh_triN=x,y,z,u,v,x,y,z,u,v,x,y,z,u,v,rrggbb
-//   lightmap_file=lightmap.png (optional, path relative to the level folder)
+//   lightmap_file=gm_construct_lightmap.png (optional, relative to level folder)
 
 class LevelObject
 {

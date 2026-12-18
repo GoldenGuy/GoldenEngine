@@ -9,11 +9,11 @@ The output is a KAG ConfigFile containing:
   lightmap_file                path to the generated lightmap atlas (if any)
 
 The baked style-0 lightmaps are decoded from the BSP lighting lump and packed
-into lightmap.png next to the level config. Its UVs become the mesh UVs and the
-vertex colours carry the unshaded material base colours; the `unlit` shader
-multiplies both. Only static world geometry is converted. Dynamic brushes,
-entities, props, displacements, VTF materials and Source entity I/O are
-intentionally not handled.
+into <map>_lightmap.png next to the level config. Its UVs become the mesh UVs
+and the vertex colours carry the unshaded material base colours; the `unlit`
+shader multiplies both. Only static world geometry is converted. Dynamic
+brushes, entities, props, displacements, VTF materials and Source entity I/O
+are intentionally not handled.
 """
 
 from __future__ import annotations
@@ -460,6 +460,8 @@ def shade_color(texture: str, normal):
 
 def convert(bsp_path, output_path, scale, max_face_distance):
     data = Path(bsp_path).read_bytes()
+    map_name = Path(bsp_path).stem
+    lightmap_name = f"{map_name}_lightmap.png"
     bsp = Bsp(data)
     planes = bsp.planes()
     verts = bsp.vertices()
@@ -607,7 +609,7 @@ def convert(bsp_path, output_path, scale, max_face_distance):
         f"mesh_tri_count={len(triangles)}",
     ]
     if atlas is not None:
-        lines.append("lightmap_file=lightmap.png")
+        lines.append(f"lightmap_file={lightmap_name}")
     for idx, (a, b, c, ua, ub, uc, color) in enumerate(triangles):
         parts = []
         for p, uv in ((a, ua), (b, ub), (c, uc)):
@@ -637,7 +639,7 @@ def convert(bsp_path, output_path, scale, max_face_distance):
 
     Path(output_path).write_text("\n".join(lines) + "\n", encoding="utf-8")
     if atlas is not None:
-        write_png(Path(output_path).parent / "lightmap.png",
+        write_png(Path(output_path).parent / lightmap_name,
                   atlas["width"], atlas["height"], atlas["rgb"])
     print(
         f"wrote {output_path}: faces={len(static_faces)} triangles={len(triangles)} "
@@ -649,13 +651,19 @@ def convert(bsp_path, output_path, scale, max_face_distance):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("input", help="Source BSP file (may have a non-.bsp name)")
-    parser.add_argument("output", help="GoldenEngine level config to write")
+    parser.add_argument("output", nargs="?",
+                        help="GoldenEngine level config to write "
+                             "(default: <map>_level.cfg next to input)")
     parser.add_argument("--scale", type=float, default=0.025,
                         help="Source units per GoldenEngine unit (default 0.025)")
     parser.add_argument("--max-face-distance", type=float, default=4096.0,
                         help="Drop faces farther than this from median centroid")
     args = parser.parse_args()
-    convert(args.input, args.output, args.scale, args.max_face_distance)
+    output = args.output
+    if output is None:
+        source = Path(args.input)
+        output = str(source.with_name(f"{source.stem}_level.cfg"))
+    convert(args.input, output, args.scale, args.max_face_distance)
 
 
 if __name__ == "__main__":
