@@ -345,7 +345,7 @@ class DemoGame : Game
 		Matrix::MakePerspective(projection,
 			Maths::Pi / 180.0f * 90.0f,
 			float(getScreenWidth()) / float(getScreenHeight()),
-			0.01f, 500.0f);
+			1.0f, 500.0f);
 
 		// Background entities set up their own view/depth state. Restore the
 		// world transform and clear depth before drawing the actual scene.
