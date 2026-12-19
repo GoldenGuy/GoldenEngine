@@ -3,6 +3,7 @@
 #include "Transform.as"
 #include "AABB.as"
 #include "Quaternion.as"
+#include "ViewMath.as"
 #include "Plane.as"
 
 float dtr(float deg)

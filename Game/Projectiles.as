@@ -4,10 +4,9 @@
 
 void SpawnProjectile(EntityManager@ entities, PlayerEntity@ player)
 {
-	float yaw = player.last_input.yaw * Maths::Pi / 180.0f;
-	Vec3f direction(Maths::Sin(yaw), 0.0f, Maths::Cos(yaw));
-	Vec3f origin = player.GetPosition()
-		+ Vec3f(0.0f, 0.6f, 0.0f) + direction * 0.9f;
+	Vec3f direction = ViewDirection(player.last_input.yaw,
+		player.last_input.pitch);
+	Vec3f origin = PlayerEyePosition(player.GetPosition());
 
 	ProjectileEntity@ projectile = ProjectileEntity();
 	projectile.type = 3;

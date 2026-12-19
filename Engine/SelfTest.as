@@ -19,6 +19,12 @@ class SelfTestRunner
 	}
 };
 
+bool SelfTestVecClose(Vec3f a, Vec3f b, float tolerance = 0.001f)
+{
+	Vec3f delta = a - b;
+	return delta.Length() <= tolerance;
+}
+
 // Linear reference for terrain raycasts. The production collider walks its
 // XZ buckets, while this deliberately tests every triangle in original index
 // order so boundary rays and equal-distance ties can be compared exactly.
@@ -752,9 +758,55 @@ void RunEngineSelfTests()
 	RunSweepTouchSelfTests(t);
 	RunTerrainWalkFuzzSelfTests(t);
 	RunTerrainSeamOverlapSelfTest(t);
+	RunViewMathSelfTests(t);
 
 	Print("[GE] self-test " + t.passed + "/" + (t.passed + t.failed)
 		+ " passed", t.failed == 0 ? PrintColor::GRN : PrintColor::RED);
+}
+
+void RunViewMathSelfTests(SelfTestRunner@ t)
+{
+	t.Check(SelfTestVecClose(ViewDirection(0.0f, 0.0f), Vec3f(0, 0, 1)),
+		"view direction starts along +Z");
+	t.Check(SelfTestVecClose(ViewDirection(90.0f, 0.0f), Vec3f(1, 0, 0)),
+		"positive yaw turns view right");
+	Vec3f down = ViewDirection(0.0f, 30.0f);
+	Vec3f up = ViewDirection(0.0f, -30.0f);
+	t.Check(down.y < -0.49f && down.z > 0.86f && up.y > 0.49f
+		&& up.z > 0.86f, "positive pitch looks down and negative pitch looks up");
+
+	Quaternion straight = ViewOrientation(0.0f, 0.0f, 0.0f);
+	t.Check(SelfTestVecClose(ViewForward(straight), Vec3f(0, 0, 1)),
+		"orientation forward matches +Z");
+	t.Check(SelfTestVecClose(ViewRight(straight), Vec3f(1, 0, 0)),
+		"orientation right matches +X");
+
+	float[] headings = { 0.0f, 90.0f, 180.0f, -90.0f };
+	for (uint i = 0; i < headings.size(); i++)
+	{
+		float heading = headings[i];
+		Quaternion base = ViewOrientation(heading, 25.0f, 0.0f);
+		Quaternion rolled = ViewOrientation(heading, 25.0f, 12.0f);
+		Vec3f base_forward = ViewForward(base);
+		Vec3f rolled_forward = ViewForward(rolled);
+		Vec3f rolled_right = ViewRight(rolled);
+		t.Check(SelfTestVecClose(base_forward,
+			ViewDirection(heading, 25.0f)),
+			"view orientation follows shared aim direction");
+		t.Check(SelfTestVecClose(base_forward, rolled_forward),
+			"camera-local roll preserves forward direction");
+		t.Check(Maths::Abs(base_forward.Dot(rolled_right)) < 0.0001f,
+			"camera-local roll keeps the lateral axis perpendicular");
+	}
+
+	Quaternion turned = ViewOrientation(90.0f, 0.0f, 0.0f);
+	Vec3f turned_right = ViewRight(turned);
+	t.Check(SelfTestVecClose(turned_right, Vec3f(0, 0, -1)),
+		"right axis turns with a 90 degree heading");
+	Quaternion tilted = ViewOrientation(90.0f, 0.0f, 12.0f);
+	Vec3f tilted_right = ViewRight(tilted);
+	t.Check(tilted_right.y > 0.1f && Maths::Abs(tilted_right.z) > 0.8f,
+		"rolled view keeps its lateral axis lateral at 90 degrees");
 }
 
 void RunTerrainWalkFuzzSelfTests(SelfTestRunner@ t)
@@ -1146,6 +1198,19 @@ void RunBoxGridSelfTests(SelfTestRunner@ t)
 			if (rebuilt[i] != rebuilt_expected[i]) rebuilt_matches = false;
 	}
 	t.Check(rebuilt_matches, "box grid rebuilds after add and remove");
+
+	// A single remote box can make the world-wide uniform grid much wider.
+	// The cell budget must shrink its resolution rather than iterate forever.
+	PhysicsWorld wide_grid_world;
+	int wide_near_id = wide_grid_world.AddBox(
+		AABB(Vec3f(-1, -1, -1), Vec3f(1, 1, 1)), PHYS_LAYER_WORLD);
+	wide_grid_world.AddBox(
+		AABB(Vec3f(4000, 4000, 4000), Vec3f(4001, 4001, 4001)),
+		PHYS_LAYER_WORLD);
+	int[] wide_hits = wide_grid_world.QueryAABB(
+		AABB(Vec3f(-2, -2, -2), Vec3f(2, 2, 2)), PHYS_LAYER_WORLD);
+	t.Check(wide_hits.size() == 1 && wide_hits[0] == wide_near_id,
+		"box grid stays bounded when one box is far from the others");
 }
 
 void RunTerrainRaySelfTests(SelfTestRunner@ t)

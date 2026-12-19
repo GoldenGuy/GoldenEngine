@@ -6,11 +6,11 @@
 const float TEST_CUBE_HALF_EXTENT = 0.5f;
 const float TEST_CUBE_PICKUP_RANGE = 3.5f;
 const float TEST_CUBE_CARRY_DISTANCE = 1.65f;
-const float TEST_CUBE_CARRY_HEIGHT = PLAYER_EYE_HEIGHT;
 const float TEST_CUBE_MIN_CARRY_DISTANCE = 0.55f;
 const float TEST_CUBE_AIR_DRAG = 0.25f;
 const float TEST_CUBE_SLIDING_DRAG = 4.0f;
 const float TEST_CUBE_MAX_CARRY_SPEED = 24.0f;
+const float TEST_CUBE_BULLET_PUSH = 4.0f;
 const int TEST_CUBE_SPAWN_COUNT = 8;
 
 class TestCubeEntity : Entity
@@ -44,13 +44,8 @@ class TestCubeEntity : Entity
 
 	Vec3f CarryPosition(PlayerEntity@ player)
 	{
-		float yaw = player.GetRotation().y * Maths::Pi / 180.0f;
-		float pitch = player.GetRotation().x * Maths::Pi / 180.0f;
-		float horizontal = Maths::Cos(pitch);
-		Vec3f forward(horizontal * Maths::Sin(yaw), -Maths::Sin(pitch),
-			horizontal * Maths::Cos(yaw));
-		Vec3f origin = player.GetPosition()
-			+ Vec3f(0.0f, TEST_CUBE_CARRY_HEIGHT, 0.0f);
+		Vec3f forward = PlayerAimDirection(player.GetRotation());
+		Vec3f origin = PlayerEyePosition(player.GetPosition());
 		float distance = TEST_CUBE_CARRY_DISTANCE;
 
 		PhysicsHit@ wall = GetPhysics().Raycast(origin,
@@ -166,26 +161,48 @@ class TestCubeEntity : Entity
 	}
 }
 
-TestCubeEntity@ FindTestCubeNear(EntityManager@ entities, PlayerEntity@ player)
+void PushTestCube(TestCubeEntity@ cube, Vec3f direction)
 {
+	if (cube is null || cube.body is null) return;
+	float length = direction.Length();
+	if (length <= 0.000001f) return;
+	direction *= 1.0f / length;
+	cube.body.grounded = false;
+	cube.body.velocity += direction * TEST_CUBE_BULLET_PUSH;
+}
+
+TestCubeEntity@ FindTestCubeByAim(EntityManager@ entities, PlayerEntity@ player)
+{
+	if (entities is null || player is null) return null;
+	Vec3f origin = PlayerEyePosition(player.GetPosition());
+	Vec3f direction = PlayerAimDirection(player.GetRotation());
+	Vec3f end = origin + direction * TEST_CUBE_PICKUP_RANGE;
+
 	TestCubeEntity@ best;
-	float best_square = TEST_CUBE_PICKUP_RANGE * TEST_CUBE_PICKUP_RANGE;
+	float best_t = 2.0f;
 	Entity@[]@ all = entities.GetAll();
 	for (uint i = 0; i < all.size(); i++)
 	{
 		TestCubeEntity@ cube = cast<TestCubeEntity>(all[i]);
-		if (cube is null || cube.body is null
+		if (cube is null || cube.body is null || !cube.body.active
 			|| cube.carried_by.Get() != GE_NULL_ID)
 			continue;
-		Vec3f offset = cube.GetPosition() - player.GetPosition();
-		float distance_square = offset.x * offset.x
-			+ offset.y * offset.y + offset.z * offset.z;
-		if (distance_square <= best_square)
+		float t = 0.0f;
+		Vec3f normal;
+		if (!RayAABB(origin, end, cube.body.GetBounds(), t, normal))
+			continue;
+		if (t < best_t)
 		{
-			best_square = distance_square;
+			best_t = t;
 			@best = cube;
 		}
 	}
+	if (best is null) return null;
+
+	// A wall or terrain edge in front of the cube blocks the pickup ray.
+	PhysicsHit@ wall = GetPhysics().Raycast(origin, end, PHYS_LAYER_WORLD);
+	if (wall !is null && wall.hit && wall.t <= best_t + 0.00001f)
+		return null;
 	return best;
 }
 
@@ -240,7 +257,7 @@ void TickTestCubes(EntityManager@ entities)
 		}
 		if (already_carrying) continue;
 
-		TestCubeEntity@ cube = FindTestCubeNear(entities, player);
+		TestCubeEntity@ cube = FindTestCubeByAim(entities, player);
 		if (cube !is null) cube.PickUp(player);
 	}
 }

@@ -1775,7 +1775,9 @@ class PhysicsWorld
 			nz = int(ext.z * inv) + 1;
 			if (float(nx) * float(ny) * float(nz) <= 131072.0f)
 				break;
-			inv *= 1.25f;
+			// Larger cells mean fewer cells. The clamped initial inverse scale
+			// can still exceed the cell budget when the box layout is wide.
+			inv *= 0.8f;
 		}
 		box_grid_inv = inv;
 		box_grid_nx = nx;

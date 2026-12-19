@@ -20,6 +20,16 @@ const float PLAYER_HEAD_CENTER_HEIGHT = 1.05f;
 // First-person camera and carried objects follow the rendered head position.
 const float PLAYER_EYE_HEIGHT = PLAYER_HEAD_CENTER_HEIGHT;
 
+Vec3f PlayerEyePosition(Vec3f position)
+{
+	return position + Vec3f(0.0f, PLAYER_EYE_HEIGHT, 0.0f);
+}
+
+Vec3f PlayerAimDirection(Vec3f rotation)
+{
+	return ViewDirection(rotation.y, rotation.x);
+}
+
 Vec3f PlayerSpawnPosition(u16 netid)
 {
 	// Small deterministic spread so simultaneous respawns do not stack.
@@ -101,6 +111,10 @@ class PlayerEntity : Entity
 	bool fire_pressed = false; // one-tick edge, consumed by DemoGame
 	bool interact_pressed = false; // one-tick edge, consumed by test-cube pickup
 	float respawn_timer = 0.0f; // server only
+	float view_bob_phase = 0.0f;
+	float view_bob_step = 0.0f;
+	float view_bob_blend = 0.0f;
+	float strafe_roll = 0.0f;
 
 	PlayerEntity()
 	{
@@ -123,6 +137,46 @@ class PlayerEntity : Entity
 		@deaths = NetU16("deaths");
 		AddField(deaths);
 		local_owner_predicted = true;
+	}
+
+	void ResetViewEffects()
+	{
+		view_bob_phase = 0.0f;
+		view_bob_step = 0.0f;
+		view_bob_blend = 0.0f;
+		strafe_roll = 0.0f;
+	}
+
+	// Client-only presentation state. Movement is still predicted on the same
+	// local player entity, so the view follows the predicted ground contact.
+	void UpdateViewEffects(InputState input, float dt)
+	{
+		float hspeed = Maths::Sqrt(vel_x.Get() * vel_x.Get()
+			+ vel_z.Get() * vel_z.Get());
+		bool moving = alive.Get() && grounded.Get() && hspeed > 0.25f;
+		float bob_target = moving
+			? Maths::Min(1.0f, hspeed / PLAYER_WALK_SPEED) : 0.0f;
+		view_bob_blend += (bob_target - view_bob_blend) * 0.18f;
+
+		float bob_rate = input.Has(InputBit::sprint) ? 15.0f : 11.0f;
+		float speed_factor = Maths::Min(1.0f, hspeed / PLAYER_WALK_SPEED);
+		view_bob_step = moving
+			? bob_rate * (0.35f + 0.65f * speed_factor) * dt : 0.0f;
+		view_bob_phase += view_bob_step;
+
+		float strafe = (input.Has(InputBit::right) ? 1.0f : 0.0f)
+			- (input.Has(InputBit::left) ? 1.0f : 0.0f);
+		strafe_roll += (-strafe * 2.4f - strafe_roll) * 0.18f;
+	}
+
+	float GetStrafeRoll() const { return strafe_roll; }
+
+	Vec3f GetViewBobOffset(float alpha) const
+	{
+		float phase = view_bob_phase - view_bob_step + alpha * view_bob_step;
+		float bob = view_bob_blend * 0.045f;
+		return Vec3f(Maths::Cos(phase) * bob * 0.7f,
+			Maths::Sin(phase * 2.0f) * bob, 0.0f);
 	}
 
 	// Shared by server simulation and client prediction: identical movement,

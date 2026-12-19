@@ -7,6 +7,8 @@ class ProjectileEntity : Entity
 	Vec3f velocity;
 	Vec3f prev_position;
 	float lifetime = 3.0f;
+	bool world_hit = false;
+	float world_hit_t = -1.0f;
 
 	ProjectileEntity()
 	{
@@ -16,6 +18,8 @@ class ProjectileEntity : Entity
 
 	void TickServer()
 	{
+		world_hit = false;
+		world_hit_t = -1.0f;
 		float dt = 1.0f / float(getTicksASecond());
 		lifetime -= dt;
 		if (lifetime <= 0.0f)
@@ -29,8 +33,11 @@ class ProjectileEntity : Entity
 		SetPosition(next);
 		PhysicsHit@ hit = GetPhysics().Raycast(prev_position, next,
 			PHYS_LAYER_WORLD);
-		if (hit.hit)
-			dead = true;
+		if (hit !is null && hit.hit)
+		{
+			world_hit = true;
+			world_hit_t = hit.t;
+		}
 	}
 
 	void Render(float render_tick)
