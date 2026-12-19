@@ -2291,7 +2291,21 @@ class PhysicsWorld
 				if (triangle_edge >= 0
 					&& entry.shared_edges[triangle * 3 + triangle_edge]
 					&& normal.y < PHYS_WALKABLE_SLOPE_COS)
-					continue;
+				{
+					// For a continuous sweep, a shared-edge axis is only a
+					// seam artifact. At zero time it can instead be the
+					// smallest-penetration recovery for a slope; use the
+					// triangle's actual normal there so a walkable surface is
+					// still recognised as support.
+					if (!from_overlap) continue;
+					Vec3f face_normal = PhysCross(b - a, d - a);
+					float face_length = face_normal.Length();
+					if (face_length <= 0.00001f) continue;
+					face_normal = face_normal * (1.0f / face_length);
+					if (PhysDot(face_normal, start - a) < 0.0f)
+						face_normal = face_normal * -1.0f;
+					normal = face_normal;
+				}
 				// A flat terrain top can use the same starting-overlap recovery
 				// as boxes and hulls. Test the triangle's own normal: the
 				// smallest-penetration SAT axis may be box-Y on a slope, so the

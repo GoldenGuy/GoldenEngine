@@ -708,6 +708,7 @@ void RunEngineSelfTests()
 	RunTerrainRaySelfTests(t);
 	RunSweepTouchSelfTests(t);
 	RunTerrainWalkFuzzSelfTests(t);
+	RunTerrainSeamOverlapSelfTest(t);
 
 	Print("[GE] self-test " + t.passed + "/" + (t.passed + t.failed)
 		+ " passed", t.failed == 0 ? PrintColor::GRN : PrintColor::RED);
@@ -809,6 +810,102 @@ void RunTerrainWalkFuzzSelfTests(SelfTestRunner@ t)
 		}
 	}
 	t.Check(failed == 0, "terrain walk fuzz: actor never falls through");
+}
+
+void RunTerrainSeamOverlapSelfTest(SelfTestRunner@ t)
+{
+	// A downhill walk can remove both horizontal velocity components on two
+	// consecutive slope contacts. The next downward sweep then starts a
+	// little inside the surface, whose smallest-penetration recovery axis
+	// lies on a shared mesh edge. That recovery must use the triangle's real
+	// normal; discarding it as a sweeping seam artifact drops the actor
+	// through the terrain.
+	const int side = 14;
+	const float spacing = 2.0f;
+	Vec3f[] verts;
+	uint16[] indices;
+	uint state = 424242;
+	for (int iz = 0; iz < side; iz++)
+	{
+		for (int ix = 0; ix < side; ix++)
+		{
+			state = state * 1664525 + 1013904223;
+			float h = float(int((state >> 16) & 4095)) / 4095.0f;
+			verts.insertLast(Vec3f(float(ix) * spacing,
+				10.0f + h * 2.4f, float(iz) * spacing));
+		}
+	}
+	for (int iz = 0; iz < side - 1; iz++)
+	{
+		for (int ix = 0; ix < side - 1; ix++)
+		{
+			int a = iz * side + ix;
+			int b = a + 1;
+			int c = a + side;
+			int d = c + 1;
+			if ((ix + iz) % 2 == 0)
+			{
+				indices.insertLast(uint16(a)); indices.insertLast(uint16(c));
+				indices.insertLast(uint16(b)); indices.insertLast(uint16(b));
+				indices.insertLast(uint16(c)); indices.insertLast(uint16(d));
+			}
+			else
+			{
+				indices.insertLast(uint16(a)); indices.insertLast(uint16(c));
+				indices.insertLast(uint16(d)); indices.insertLast(uint16(a));
+				indices.insertLast(uint16(d)); indices.insertLast(uint16(b));
+			}
+		}
+	}
+	PhysicsWorld world;
+	world.AddTerrain(verts, indices, PHYS_LAYER_WORLD);
+	PhysicsTerrain@ terrain = world.GetTerrain(0);
+	float x = 0.0f;
+	float z = 0.0f;
+	for (int p = 0; p <= 80; p++)
+	{
+		state = state * 1664525 + 1013904223;
+		int cell_x = 2 + int((state >> 16) & 1023) % (side - 4);
+		state = state * 1664525 + 1013904223;
+		int cell_z = 2 + int((state >> 16) & 1023) % (side - 4);
+		if (p == 80)
+		{
+			x = (float(cell_x) + 0.5f) * spacing;
+			z = (float(cell_z) + 0.5f) * spacing;
+		}
+	}
+	float height;
+	Vec3f normal;
+	t.Check(terrain.TopHeight(x, z, height, normal),
+		"terrain seam recovery case starts on the mesh");
+	Vec3f half(0.35f, 0.85f, 0.35f);
+	float angle = 80.0f * 2.399963f;
+	Vec3f dir(Maths::Cos(angle), 0.0f, Maths::Sin(angle));
+	Vec3f pos(x, height + half.y + 0.002f, z);
+	Vec3f vel;
+	bool grounded = true;
+	bool fell = false;
+	for (int i = 0; i < 100; i++)
+	{
+		vel.x = dir.x * 9.0f;
+		vel.z = dir.z * 9.0f;
+		vel.y -= 25.0f / 30.0f;
+		PhysicsMoveResult r = world.MoveCharacter(pos, vel, half,
+			1.0f / 30.0f, 0.45f, PHYS_LAYER_WORLD, grounded);
+		pos = r.position;
+		vel = r.velocity;
+		grounded = r.grounded;
+		if (pos.x < 0.0f || pos.x > float(side - 1) * spacing
+			|| pos.z < 0.0f || pos.z > float(side - 1) * spacing)
+			break;
+		if (terrain.TopHeight(pos.x, pos.z, height, normal)
+			&& pos.y - half.y < height - 0.3f)
+		{
+			fell = true;
+			break;
+		}
+	}
+	t.Check(!fell, "terrain seam overlap recovery keeps a walker above ground");
 }
 
 void RunSweepTouchSelfTests(SelfTestRunner@ t)
