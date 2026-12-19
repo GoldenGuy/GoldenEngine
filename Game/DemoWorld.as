@@ -80,14 +80,18 @@ void SpawnLevelWorld(Game@ game, LevelData@ level)
 
 void SpawnTestCube(Game@ game, LevelData@ level)
 {
-	TestCubeEntity@ cube = TestCubeEntity();
-	cube.type = 6;
-	Vec3f position(4.0f, 3.0f, 0.0f);
+	Vec3f base_position(4.0f, 3.0f, 0.0f);
 	if (level !is null && level.spawns.size() > 0)
-		position = level.spawns[0] + Vec3f(0.0f, 2.5f, 3.0f);
-	cube.Begin(position);
-	cube.SetName("test_cube");
-	game.entities.Add(cube);
+		base_position = level.spawns[0] + Vec3f(0.0f, 2.5f, 3.0f);
+	float spacing = TEST_CUBE_HALF_EXTENT * 2.0f;
+	for (int i = 0; i < TEST_CUBE_SPAWN_COUNT; i++)
+	{
+		TestCubeEntity@ cube = TestCubeEntity();
+		cube.type = 6;
+		cube.Begin(base_position + Vec3f(0.0f, float(i) * spacing, 0.0f));
+		cube.SetName("test_cube");
+		game.entities.Add(cube);
+	}
 }
 
 // Fallback used only if the map file is missing or malformed.

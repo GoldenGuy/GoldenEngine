@@ -1419,58 +1419,143 @@ class PhysicsWorld
 			body.grounded = result.grounded;
 		}
 
-		// Basic dynamic-body pushing. Boxes are separated along the smallest
-		// overlap axis and share the average velocity on that axis.
-		for (uint i = 0; i < bodies.size(); i++)
+		// Resolve dynamic-body overlap with a stable, world-aware projection.
+		// Moving the body on the positive side of the contact first lets a
+		// vertical stack keep its lowest body on the floor and propagate the
+		// correction upward. A few passes settle chains created by one
+		// correction.
+		for (int pass = 0; pass < 8; pass++)
 		{
-			PhysicsBody@ a = bodies[i];
-			if (a is null || !a.active || !a.dynamic) continue;
-			for (uint j = i + 1; j < bodies.size(); j++)
+			bool overlap_found = false;
+			for (uint i = 0; i < bodies.size(); i++)
 			{
-				PhysicsBody@ b = bodies[j];
-				if (b is null || !b.active || !b.dynamic) continue;
-				if ((a.layer & b.mask) == 0 || (b.layer & a.mask) == 0) continue;
+				PhysicsBody@ a = bodies[i];
+				if (a is null || !a.active || !a.dynamic) continue;
+				for (uint j = i + 1; j < bodies.size(); j++)
+				{
+					PhysicsBody@ b = bodies[j];
+					if (b is null || !b.active || !b.dynamic) continue;
+					if ((a.layer & b.mask) == 0 || (b.layer & a.mask) == 0) continue;
 
-				AABB ba = a.GetBounds();
-				AABB bb = b.GetBounds();
-				float ox = Maths::Min(ba.max.x, bb.max.x)
-					- Maths::Max(ba.min.x, bb.min.x);
-				if (ox <= 0.0f) continue;
-				float oy = Maths::Min(ba.max.y, bb.max.y)
-					- Maths::Max(ba.min.y, bb.min.y);
-				if (oy <= 0.0f) continue;
-				float oz = Maths::Min(ba.max.z, bb.max.z)
-					- Maths::Max(ba.min.z, bb.min.z);
-				if (oz <= 0.0f) continue;
+					AABB ba = a.GetBounds();
+					AABB bb = b.GetBounds();
+					float ox = Maths::Min(ba.max.x, bb.max.x)
+						- Maths::Max(ba.min.x, bb.min.x);
+					if (ox <= 0.0f) continue;
+					float oy = Maths::Min(ba.max.y, bb.max.y)
+						- Maths::Max(ba.min.y, bb.min.y);
+					if (oy <= 0.0f) continue;
+					float oz = Maths::Min(ba.max.z, bb.max.z)
+						- Maths::Max(ba.min.z, bb.min.z);
+					if (oz <= 0.0f) continue;
 
-				if (ox <= oy && ox <= oz)
-				{
-					float dir = a.position.x < b.position.x ? -1.0f : 1.0f;
-					a.position.x += dir * ox * 0.5f;
-					b.position.x -= dir * ox * 0.5f;
-					float avg = (a.velocity.x + b.velocity.x) * 0.5f;
-					a.velocity.x = avg;
-					b.velocity.x = avg;
-				}
-				else if (oy <= oz)
-				{
-					float dir = a.position.y < b.position.y ? -1.0f : 1.0f;
-					a.position.y += dir * oy * 0.5f;
-					b.position.y -= dir * oy * 0.5f;
-					float avg = (a.velocity.y + b.velocity.y) * 0.5f;
-					a.velocity.y = avg;
-					b.velocity.y = avg;
-				}
-				else
-				{
-					float dir = a.position.z < b.position.z ? -1.0f : 1.0f;
-					a.position.z += dir * oz * 0.5f;
-					b.position.z -= dir * oz * 0.5f;
-					float avg = (a.velocity.z + b.velocity.z) * 0.5f;
-					a.velocity.z = avg;
-					b.velocity.z = avg;
+					overlap_found = true;
+					if (ox <= oy && ox <= oz)
+						ResolveBodyAxis(a, b, 0, ox);
+					else if (oy <= oz)
+						ResolveBodyAxis(a, b, 1, oy);
+					else
+						ResolveBodyAxis(a, b, 2, oz);
 				}
 			}
+			if (!overlap_found) break;
+		}
+	}
+
+	private void ResolveBodyAxis(PhysicsBody@ a, PhysicsBody@ b, int axis,
+		float overlap)
+	{
+		float ax;
+		float bx;
+		if (axis == 0) { ax = a.position.x; bx = b.position.x; }
+		else if (axis == 1) { ax = a.position.y; bx = b.position.y; }
+		else { ax = a.position.z; bx = b.position.z; }
+
+		PhysicsBody@ upper = a;
+		PhysicsBody@ lower = b;
+		if (ax < bx)
+		{
+			@upper = b;
+			@lower = a;
+		}
+
+		Vec3f shift;
+		if (axis == 0) shift = Vec3f(overlap, 0.0f, 0.0f);
+		else if (axis == 1) shift = Vec3f(0.0f, overlap, 0.0f);
+		else shift = Vec3f(0.0f, 0.0f, overlap);
+
+		bool moved_upper = false;
+		bool moved_lower = false;
+		if (!OverlapsWorld(upper.position + shift, upper.half_extents,
+			upper.mask))
+		{
+			upper.position += shift;
+			moved_upper = true;
+		}
+		else if (!OverlapsWorld(lower.position - shift, lower.half_extents,
+			lower.mask))
+		{
+			lower.position -= shift;
+			moved_lower = true;
+		}
+		else
+		{
+			upper.position += shift * 0.5f;
+			lower.position -= shift * 0.5f;
+			moved_upper = true;
+			moved_lower = true;
+		}
+
+		float uv;
+		float lv;
+		if (axis == 0) { uv = upper.velocity.x; lv = lower.velocity.x; }
+		else if (axis == 1) { uv = upper.velocity.y; lv = lower.velocity.y; }
+		else { uv = upper.velocity.z; lv = lower.velocity.z; }
+		if (uv < lv)
+		{
+			// Remove only the approaching component. If one body was held by
+			// the world, keep it still and absorb the motion in the other.
+			float final_upper;
+			float final_lower;
+			if (moved_upper && !moved_lower)
+			{
+				final_upper = lv;
+				final_lower = lv;
+			}
+			else if (moved_lower && !moved_upper)
+			{
+				final_upper = uv;
+				final_lower = uv;
+			}
+			else
+			{
+				float avg = (uv + lv) * 0.5f;
+				final_upper = avg;
+				final_lower = avg;
+			}
+			if (axis == 0)
+			{
+				upper.velocity.x = final_upper;
+				lower.velocity.x = final_lower;
+			}
+			else if (axis == 1)
+			{
+				upper.velocity.y = final_upper;
+				lower.velocity.y = final_lower;
+			}
+			else
+			{
+				upper.velocity.z = final_upper;
+				lower.velocity.z = final_lower;
+			}
+		}
+
+		if (axis == 1)
+		{
+			if (upper.velocity.y <= lower.velocity.y + 0.0001f)
+				upper.grounded = true;
+			if (moved_lower)
+				lower.grounded = false;
 		}
 	}
 

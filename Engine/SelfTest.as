@@ -434,6 +434,30 @@ void RunEngineSelfTests()
 	t.Check(Maths::Abs(body.velocity.x - expected_air_speed) < 0.01f
 		&& body.velocity.y < 0.0f, "air drag slows an airborne dynamic body");
 
+	PhysicsWorld stack_world;
+	PhysicsBody@[] stack_bodies;
+	for (int i = 0; i < 8; i++)
+	{
+		PhysicsBody@ stacked = stack_world.AddBody(
+			Vec3f(0.0f, 3.5f + float(i), 0.0f), Vec3f(0.5f, 0.5f, 0.5f),
+			PHYS_LAYER_ACTOR, PHYS_LAYER_WORLD | PHYS_LAYER_ACTOR);
+		stack_bodies.insertLast(stacked);
+	}
+	for (int i = 0; i < 180; i++)
+		stack_world.Step(1.0f / 30.0f);
+	bool stack_ok = true;
+	for (uint i = 0; i < stack_bodies.size(); i++)
+	{
+		PhysicsBody@ stacked = stack_bodies[i];
+		float expected_y = 0.5005f + float(i);
+		if (!stacked.grounded
+			|| Maths::Abs(stacked.position.y - expected_y) > 0.01f
+			|| Maths::Abs(stacked.position.x) > 0.001f
+			|| Maths::Abs(stacked.position.z) > 0.001f)
+			stack_ok = false;
+	}
+	t.Check(stack_ok, "eight dynamic bodies settle in a vertical stack");
+
 	InputState input;
 	input.yaw = 33.5f;
 	input.pitch = -12.25f;

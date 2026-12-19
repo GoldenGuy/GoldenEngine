@@ -11,6 +11,7 @@ const float TEST_CUBE_MIN_CARRY_DISTANCE = 0.55f;
 const float TEST_CUBE_AIR_DRAG = 0.25f;
 const float TEST_CUBE_SLIDING_DRAG = 4.0f;
 const float TEST_CUBE_MAX_CARRY_SPEED = 24.0f;
+const int TEST_CUBE_SPAWN_COUNT = 8;
 
 class TestCubeEntity : Entity
 {
