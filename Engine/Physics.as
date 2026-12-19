@@ -676,7 +676,6 @@ bool RayHull(Vec3f start, Vec3f end, PhysicsHull@ hull, float&out hit_t,
 bool PhysicsHullSAT(Vec3f center, Vec3f half_extents, PhysicsHull@ hull,
 	Vec3f&out normal, float&out depth)
 {
-	Vec3f hull_center = (hull.bounds.min + hull.bounds.max) * 0.5f;
 	Vec3f[] axes;
 	axes.insertLast(Vec3f(1.0f, 0.0f, 0.0f));
 	axes.insertLast(Vec3f(0.0f, 1.0f, 0.0f));
@@ -725,14 +724,23 @@ bool PhysicsHullSAT(Vec3f center, Vec3f half_extents, PhysicsHull@ hull,
 			+ half_extents.z * Maths::Abs(axis.z);
 		float bmin = c - r;
 		float bmax = c + r;
-		float overlap = Maths::Min(hmax, bmax) - Maths::Max(hmin, bmin);
-		if (overlap <= 0.0f) return false;
+		// The overlap length is not the distance needed to separate the shapes.
+		// When one projection lies inside the other, the shorter of these two
+		// exits is the actual penetration depth. For example, a falling AABB
+		// can be fully inside the hull's horizontal projection on the contact
+		// tick; treating intersection length as depth would let a thin hull
+		// push it sideways instead of resolving the landing.
+		float positive_depth = hmax - bmin;
+		float negative_depth = bmax - hmin;
+		if (positive_depth <= 0.0f || negative_depth <= 0.0f) return false;
+		// Ties go to the positive axis, matching the old orientation choice.
+		bool positive_side = positive_depth <= negative_depth;
+		float overlap = positive_side ? positive_depth : negative_depth;
 
 		if (overlap < best_depth)
 		{
 			best_depth = overlap;
-			if (PhysDot(center - hull_center, axis) < 0.0f)
-				axis = -axis;
+			if (!positive_side) axis = -axis;
 			best_axis = axis;
 			found = true;
 		}
@@ -1886,12 +1894,36 @@ class PhysicsWorld
 				}
 				else
 				{
-					result.position += normal * (depth + 0.0005f);
+					float horizontal_sq = normal.x * normal.x
+						+ normal.z * normal.z;
+					if (normal.y > 0.0f && horizontal_sq > 0.000001f)
+					{
+						// A steep face is a wall, not a lift. Push the actor
+						// out horizontally so following a slope upward cannot
+						// make the head pass through it.
+						float push = (depth + 0.0005f) / horizontal_sq;
+						result.position.x += normal.x * push;
+						result.position.z += normal.z * push;
+					}
+					else
+					{
+						result.position += normal * (depth + 0.0005f);
+					}
 					float vn = PhysDot(result.velocity, normal);
 					if (vn < 0.0f) result.velocity -= normal * vn;
-					if (normal.y > 0.5f) result.grounded = true;
-					if (normal.y > 0.5f && normal.y > result.ground_normal.y)
-						result.ground_normal = normal;
+					if (normal.y > 0.0f && result.velocity.y > 0.0f)
+					{
+						// Projecting a horizontal walk into a steep face used
+						// to turn it into upward velocity. Remove the uphill
+						// tangent while keeping any downhill slide component.
+						Vec3f uphill(-normal.x * normal.y,
+							1.0f - normal.y * normal.y,
+							-normal.z * normal.y);
+						float uphill_sq = PhysDot(uphill, uphill);
+						float vu = PhysDot(result.velocity, uphill);
+						if (vu > 0.0f && uphill_sq > 0.000001f)
+							result.velocity -= uphill * (vu / uphill_sq);
+					}
 				}
 				touched = true;
 				probe_min = result.position - half_extents;
@@ -1960,15 +1992,29 @@ class PhysicsWorld
 				}
 				else if (normal.y > 0.05f)
 				{
-					result.position += normal
-						* ((penetration + 0.0005f) / normal.y);
+					float horizontal_sq = normal.x * normal.x
+						+ normal.z * normal.z;
+					if (horizontal_sq > 0.000001f)
+					{
+						float push = (penetration + 0.0005f) / horizontal_sq;
+						result.position.x += normal.x * push;
+						result.position.z += normal.z * push;
+					}
+					else
+					{
+						result.position.y += penetration + 0.0005f;
+					}
 					float vn = PhysDot(result.velocity, normal);
 					if (vn < 0.0f) result.velocity -= normal * vn;
-					if (normal.y > 0.5f)
+					if (result.velocity.y > 0.0f)
 					{
-						result.grounded = true;
-						if (normal.y > result.ground_normal.y)
-							result.ground_normal = normal;
+						Vec3f uphill(-normal.x * normal.y,
+							1.0f - normal.y * normal.y,
+							-normal.z * normal.y);
+						float uphill_sq = PhysDot(uphill, uphill);
+						float vu = PhysDot(result.velocity, uphill);
+						if (vu > 0.0f && uphill_sq > 0.000001f)
+							result.velocity -= uphill * (vu / uphill_sq);
 					}
 				}
 				else
@@ -2046,7 +2092,11 @@ class PhysicsWorld
 			float pz = step.position.z + samples[s].z;
 			PhysicsHit@ hit = Raycast(Vec3f(px, ray_start_y, pz),
 				Vec3f(px, ray_end_y, pz), layer_mask);
-			if (hit.hit && hit.point.y > landing_y)
+			// Stepping is only for walkable surfaces. Treating a steep face
+			// hit by a downward probe as a step would let the raised retry
+			// climb slopes that the mover itself is meant to reject.
+			if (hit.hit && hit.normal.y >= PHYS_WALKABLE_SLOPE_COS
+				&& hit.point.y > landing_y)
 				landing_y = hit.point.y;
 		}
 		if (landing_y < -100000.0f) return result;

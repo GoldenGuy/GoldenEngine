@@ -579,6 +579,110 @@ void RunEngineSelfTests()
 	t.Check(Maths::Abs(ramp_slope_pos.y - 0.85f
 		- ramp_slope_pos.x * 0.5f) < 0.05f,
 		"actor follows terrain slope height");
+
+	// Steep surfaces are walls from their low side. Walking into one must
+	// not convert horizontal input into an upward lift (or an artificial
+	// stair step) that carries the actor's head through the surface.
+	PhysicsWorld ceiling_world;
+	Vec3f[] ceiling_verts = {
+		Vec3f(0, 2, -1), Vec3f(4, 0, -1), Vec3f(0, 4, -1),
+		Vec3f(0, 2, 1), Vec3f(4, 0, 1), Vec3f(0, 4, 1)
+	};
+	Vec3f[] ceiling_normals = {
+		Vec3f(-0.4472f, -0.8944f, 0), Vec3f(0.7071f, 0.7071f, 0),
+		Vec3f(-1, 0, 0), Vec3f(0, 0, 1), Vec3f(0, 0, -1)
+	};
+	float[] ceiling_offsets = { -1.78885f, 2.82843f, 0, 1, 1 };
+	ceiling_world.AddHull(ceiling_verts, ceiling_normals, ceiling_offsets,
+		PHYS_LAYER_WORLD);
+	Vec3f ceiling_pos(4.5f, 0.85f, 0.0f);
+	Vec3f ceiling_vel;
+	float ceiling_peak_y = ceiling_pos.y;
+	for (int i = 0; i < 12; i++)
+	{
+		ceiling_vel.x = -6.0f;
+		ceiling_vel.y -= 25.0f / 30.0f;
+		PhysicsMoveResult r = ceiling_world.MoveCharacter(ceiling_pos,
+			ceiling_vel, actor_half, 1.0f / 30.0f, 0.45f,
+			PHYS_LAYER_WORLD);
+		ceiling_pos = r.position;
+		ceiling_vel = r.velocity;
+		if (ceiling_pos.y > ceiling_peak_y) ceiling_peak_y = ceiling_pos.y;
+	}
+	t.Check(ceiling_peak_y < 0.9f && ceiling_pos.x > 4.0f
+		&& !ceiling_world.OverlapsWorld(ceiling_pos, actor_half,
+			PHYS_LAYER_WORLD),
+		"steep sloped ceiling blocks instead of carrying actor upward");
+
+	PhysicsWorld steep_terrain_world;
+	Vec3f[] steep_terrain_verts = {
+		Vec3f(0, 0, -2), Vec3f(1, 2, -2),
+		Vec3f(0, 0, 2), Vec3f(1, 2, 2)
+	};
+	steep_terrain_world.AddTerrain(steep_terrain_verts, flat_indices,
+		PHYS_LAYER_WORLD);
+	Vec3f steep_terrain_pos(0.1f, 0.85f, 0.0f);
+	Vec3f steep_terrain_vel;
+	float steep_terrain_peak_y = steep_terrain_pos.y;
+	for (int i = 0; i < 30; i++)
+	{
+		steep_terrain_vel.x = 2.0f;
+		steep_terrain_vel.y -= 25.0f / 30.0f;
+		PhysicsMoveResult r = steep_terrain_world.MoveCharacter(
+			steep_terrain_pos, steep_terrain_vel, actor_half,
+			1.0f / 30.0f, 0.45f, PHYS_LAYER_WORLD);
+		steep_terrain_pos = r.position;
+		steep_terrain_vel = r.velocity;
+		if (steep_terrain_pos.y > steep_terrain_peak_y)
+			steep_terrain_peak_y = steep_terrain_pos.y;
+	}
+	t.Check(steep_terrain_peak_y < 0.9f && steep_terrain_pos.x < 0.1f
+		&& steep_terrain_pos.y < 0.9f,
+		"steep terrain slope blocks instead of carrying actor upward");
+
+	// A fast fall can put the actor's box fully inside a hull's horizontal
+	// projection on the contact tick. SAT must use the distance to an exit,
+	// not the intersection length, or it will push the actor sideways out of
+	// a thin hull and let it fall through the ground.
+	PhysicsWorld hull_fall_world;
+	Vec3f[] hull_fall_ground = {
+		Vec3f(-4, 0, -4), Vec3f(4, 0, -4), Vec3f(-4, 1, -4), Vec3f(4, 1, -4),
+		Vec3f(-4, 0, 4), Vec3f(4, 0, 4), Vec3f(-4, 1, 4), Vec3f(4, 1, 4)
+	};
+	Vec3f[] hull_fall_normals = {
+		Vec3f(1, 0, 0), Vec3f(-1, 0, 0), Vec3f(0, 1, 0),
+		Vec3f(0, -1, 0), Vec3f(0, 0, 1), Vec3f(0, 0, -1)
+	};
+	float[] hull_fall_ground_offsets = { 4, 4, 1, 0, 4, 4 };
+	hull_fall_world.AddHull(hull_fall_ground, hull_fall_normals,
+		hull_fall_ground_offsets, PHYS_LAYER_WORLD);
+	Vec3f[] hull_fall_wall = {
+		Vec3f(2, 1, -4), Vec3f(2.5f, 1, -4), Vec3f(2, 30, -4),
+		Vec3f(2.5f, 30, -4), Vec3f(2, 1, 4), Vec3f(2.5f, 1, 4),
+		Vec3f(2, 30, 4), Vec3f(2.5f, 30, 4)
+	};
+	float[] hull_fall_wall_offsets = { 2.5f, 2, 30, -1, 4, 4 };
+	hull_fall_world.AddHull(hull_fall_wall, hull_fall_normals,
+		hull_fall_wall_offsets, PHYS_LAYER_WORLD);
+	Vec3f hull_fall_pos(1.65f, 14.85f, 0.0f);
+	Vec3f hull_fall_vel(0.0f, 0.0f, 0.0f);
+	bool hull_fall_grounded = false;
+	for (int i = 0; i < 90; i++)
+	{
+		hull_fall_vel.x = 0.0f;
+		hull_fall_vel.y -= 25.0f / 30.0f;
+		PhysicsMoveResult r = hull_fall_world.MoveActor(hull_fall_pos,
+			hull_fall_vel, actor_half, 1.0f / 30.0f, PHYS_LAYER_WORLD);
+		hull_fall_pos = r.position;
+		hull_fall_vel = r.velocity;
+		hull_fall_grounded = r.grounded;
+	}
+	t.Check(hull_fall_grounded && Maths::Abs(hull_fall_pos.y - 1.8505f) < 0.005f
+		&& Maths::Abs(hull_fall_pos.z) < 0.01f
+		&& !hull_fall_world.OverlapsWorld(hull_fall_pos, actor_half,
+			PHYS_LAYER_WORLD),
+		"fast hull landing while hugging a wall resolves vertically");
+
 	RunBoxGridSelfTests(t);
 	RunTerrainRaySelfTests(t);
 
