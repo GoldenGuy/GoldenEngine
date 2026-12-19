@@ -906,16 +906,17 @@ class PhysicsMoveResult
 	Vec3f ground_normal = Vec3f(0.0f, 1.0f, 0.0f);
 };
 
-// Simple dynamic AABB body. PhysicsWorld::Step applies gravity and resolves it
-// against static boxes using MoveActor, then does basic body-vs-body pushing.
-// It has no rotation and no restitution; it is a foundation, not a full rigid
-// body solver.
+// Simple dynamic AABB body. PhysicsWorld::Step applies linear drag and gravity
+// and resolves it against static boxes using MoveActor, then does basic
+// body-vs-body pushing. It has no rotation and no restitution; it is a
+// foundation, not a full rigid body solver.
 class PhysicsBody
 {
 	Vec3f position;
 	Vec3f velocity;
 	Vec3f half_extents;
 	float gravity_scale = 1.0f;
+	float linear_drag = 0.0f; // per-second velocity decay; zero disables it
 	u16 layer = PHYS_LAYER_ACTOR;
 	u16 mask = PHYS_LAYER_WORLD;
 	bool dynamic = true;
@@ -1401,6 +1402,13 @@ class PhysicsWorld
 			PhysicsBody@ body = bodies[i];
 			if (body is null || !body.active || !body.dynamic) continue;
 
+			if (body.linear_drag > 0.0f)
+			{
+				float drag_scale = 1.0f / (1.0f + body.linear_drag * dt);
+				body.velocity.x *= drag_scale;
+				body.velocity.y *= drag_scale;
+				body.velocity.z *= drag_scale;
+			}
 			body.velocity.y += gravity.y * body.gravity_scale * dt;
 			PhysicsMoveResult result = MoveActor(body.position, body.velocity,
 				body.half_extents, dt, body.mask, body.grounded);

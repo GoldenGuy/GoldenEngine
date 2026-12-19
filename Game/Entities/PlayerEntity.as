@@ -135,7 +135,9 @@ class PlayerEntity : Entity
 		vel_z.Set(result.velocity.z);
 		grounded.Set(result.grounded);
 		jump_was_held = input.Has(InputBit::jump);
-		SetRotation(Vec3f(0.0f, input.yaw, 0.0f));
+		// Rotation also carries the authoritative view pitch; the test cube
+		// uses it when placing the held cube. Player rendering only uses yaw.
+		SetRotation(Vec3f(input.pitch, input.yaw, 0.0f));
 	}
 
 	void ApplyPrediction(InputState input)

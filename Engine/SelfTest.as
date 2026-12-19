@@ -416,6 +416,13 @@ void RunEngineSelfTests()
 		world.Step(1.0f / 30.0f);
 	t.Check(body.grounded && body.position.y > 0.45f
 		&& body.position.y < 0.55f, "dynamic body settles");
+	body.linear_drag = 4.0f;
+	body.velocity = Vec3f(12.0f, 0.0f, 0.0f);
+	for (int i = 0; i < 30; i++)
+		world.Step(1.0f / 30.0f);
+	t.Check(body.velocity.x > 0.0f && body.velocity.x < 1.0f
+		&& body.position.x > 2.0f && body.position.x < 4.0f,
+		"linear drag slows a dynamic body");
 
 	InputState input;
 	input.yaw = 33.5f;
