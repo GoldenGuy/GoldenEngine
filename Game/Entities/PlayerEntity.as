@@ -14,7 +14,11 @@ const float PLAYER_JUMP_HOLD_GRAVITY = 16.0f;
 const float PLAYER_JUMP_SPEED = 15.0f;
 const float PLAYER_JUMP_CUT = 0.5f;
 const float PLAYER_STEP_HEIGHT = 0.45f;
-const float PLAYER_EYE_HEIGHT = 1.6f;
+const float PLAYER_BODY_HEIGHT = 1.7f;
+const float PLAYER_HEAD_SIZE = 0.45f;
+const float PLAYER_HEAD_CENTER_HEIGHT = 1.05f;
+// First-person camera and carried objects follow the rendered head position.
+const float PLAYER_EYE_HEIGHT = PLAYER_HEAD_CENTER_HEIGHT;
 
 Vec3f PlayerSpawnPosition(u16 netid)
 {
@@ -233,9 +237,10 @@ class PlayerEntity : Entity
 		Vec3f position = GetRenderPosition(render_tick);
 		float yaw = GetRenderRotation(render_tick).y;
 
-		DrawCube(position, Vec3f(0.7f, 1.7f, 0.7f), yaw,
+		DrawCube(position, Vec3f(0.7f, PLAYER_BODY_HEIGHT, 0.7f), yaw,
 			SColor(0xffffd24a));
-		DrawCube(position + Vec3f(0.0f, 1.05f, 0.0f),
-			Vec3f(0.45f, 0.45f, 0.45f), yaw, SColor(0xffffd24a));
+		DrawCube(position + Vec3f(0.0f, PLAYER_HEAD_CENTER_HEIGHT, 0.0f),
+			Vec3f(PLAYER_HEAD_SIZE, PLAYER_HEAD_SIZE, PLAYER_HEAD_SIZE),
+			yaw, SColor(0xffffd24a));
 	}
 }
