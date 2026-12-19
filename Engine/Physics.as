@@ -2284,8 +2284,13 @@ class PhysicsWorld
 				if (!PhysicsSweepTriangle(start, delta, half_extents,
 					a, b, d, t, normal, triangle_edge, from_overlap))
 					continue;
+				// A shared-edge SAT axis can report the box's own up axis.
+				// That is still a valid support contact on a sloped mesh; only
+				// discard shared-edge contacts that would block or deflect the
+				// mover (the seam artifacts the filter was introduced for).
 				if (triangle_edge >= 0
-					&& entry.shared_edges[triangle * 3 + triangle_edge])
+					&& entry.shared_edges[triangle * 3 + triangle_edge]
+					&& normal.y < PHYS_WALKABLE_SLOPE_COS)
 					continue;
 				// A flat terrain top can use the same starting-overlap recovery
 				// as boxes and hulls. Test the triangle's own normal: the

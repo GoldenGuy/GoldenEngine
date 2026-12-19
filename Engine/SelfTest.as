@@ -707,9 +707,108 @@ void RunEngineSelfTests()
 	RunBoxGridSelfTests(t);
 	RunTerrainRaySelfTests(t);
 	RunSweepTouchSelfTests(t);
+	RunTerrainWalkFuzzSelfTests(t);
 
 	Print("[GE] self-test " + t.passed + "/" + (t.passed + t.failed)
 		+ " passed", t.failed == 0 ? PrintColor::GRN : PrintColor::RED);
+}
+
+void RunTerrainWalkFuzzSelfTests(SelfTestRunner@ t)
+{
+	// A deterministic walk over a varied heightfield. This used to lose ground
+	// contact when a footprint crossed a shared edge between two terrain
+	// triangles with slightly different normals. The walk starts 2 mm above
+	// each sampled surface and checks that the centre never ends up more than
+	// 30 cm below it.
+	const int side = 14;
+	const float spacing = 2.0f;
+	Vec3f[] verts;
+	uint16[] indices;
+	uint state = 77;
+	for (int iz = 0; iz < side; iz++)
+	{
+		for (int ix = 0; ix < side; ix++)
+		{
+			state = state * 1664525 + 1013904223;
+			float h = float(int((state >> 16) & 4095)) / 4095.0f;
+			verts.insertLast(Vec3f(float(ix) * spacing,
+				10.0f + h * 0.6f, float(iz) * spacing));
+		}
+	}
+	for (int iz = 0; iz < side - 1; iz++)
+	{
+		for (int ix = 0; ix < side - 1; ix++)
+		{
+			int a = iz * side + ix;
+			int b = a + 1;
+			int c = a + side;
+			int d = c + 1;
+			if ((ix + iz) % 2 == 0)
+			{
+				indices.insertLast(uint16(a)); indices.insertLast(uint16(c));
+				indices.insertLast(uint16(b)); indices.insertLast(uint16(b));
+				indices.insertLast(uint16(c)); indices.insertLast(uint16(d));
+			}
+			else
+			{
+				indices.insertLast(uint16(a)); indices.insertLast(uint16(c));
+				indices.insertLast(uint16(d)); indices.insertLast(uint16(a));
+				indices.insertLast(uint16(d)); indices.insertLast(uint16(b));
+			}
+		}
+	}
+	PhysicsWorld fuzz_world;
+	fuzz_world.AddTerrain(verts, indices, PHYS_LAYER_WORLD);
+	PhysicsTerrain@ terrain = fuzz_world.GetTerrain(0);
+	Vec3f half(0.35f, 0.85f, 0.35f);
+	int failed = 0;
+	for (int path = 0; path < 36; path++)
+	{
+		state = state * 1664525 + 1013904223;
+		int cell_x = 2 + int((state >> 16) & 1023) % (side - 4);
+		state = state * 1664525 + 1013904223;
+		int cell_z = 2 + int((state >> 16) & 1023) % (side - 4);
+		float x = (float(cell_x) + 0.5f) * spacing;
+		float z = (float(cell_z) + 0.5f) * spacing;
+		float height;
+		Vec3f normal;
+		if (!terrain.TopHeight(x, z, height, normal)) continue;
+		float angle = float(path) * 2.399963f;
+		Vec3f dir(Maths::Cos(angle), 0.0f, Maths::Sin(angle));
+		Vec3f pos(x, height + half.y + 0.002f, z);
+		Vec3f vel;
+		bool grounded = true;
+		for (int i = 0; i < 100; i++)
+		{
+			vel.x = dir.x * 6.0f;
+			vel.z = dir.z * 6.0f;
+			vel.y -= 25.0f / 30.0f;
+			PhysicsMoveResult r = fuzz_world.MoveCharacter(pos, vel, half,
+				1.0f / 30.0f, 0.45f, PHYS_LAYER_WORLD, grounded);
+			pos = r.position;
+			vel = r.velocity;
+			grounded = r.grounded;
+			if (pos.x < 0.0f || pos.x > float(side - 1) * spacing
+				|| pos.z < 0.0f || pos.z > float(side - 1) * spacing)
+				break;
+			if (terrain.TopHeight(pos.x, pos.z, height, normal)
+				&& pos.y - half.y < height - 0.3f)
+			{
+				failed++;
+				Print("[GE] fuzz fail path=" + path + " tick=" + i
+					+ " pos=" + formatFloat(pos.x, "", 3, 1) + ","
+					+ formatFloat(pos.y, "", 3, 1) + ","
+					+ formatFloat(pos.z, "", 3, 1)
+					+ " h=" + formatFloat(height, "", 3, 1)
+					+ " vel=" + formatFloat(vel.x, "", 3, 1) + ","
+					+ formatFloat(vel.y, "", 3, 1) + ","
+					+ formatFloat(vel.z, "", 3, 1)
+					+ " grounded=" + (grounded ? "1" : "0"));
+				break;
+			}
+		}
+	}
+	t.Check(failed == 0, "terrain walk fuzz: actor never falls through");
 }
 
 void RunSweepTouchSelfTests(SelfTestRunner@ t)
