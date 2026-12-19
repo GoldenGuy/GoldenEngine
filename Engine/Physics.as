@@ -2,11 +2,11 @@
 // Fixed-step 3D physics primitives: static AABB colliders, collision layers,
 // broadphase queries, ray/sweep tests and a small character mover.
 //
-// Boxes are bucketed in a compact 3D grid. Candidate lists are sorted by the
-// original box order so exact tests and collision resolution see the same
-// order as before. Hulls stay sorted by minimum X and use prefix maxima to
-// skip leading non-reachers; terrain raycasts walk the XZ triangle buckets.
-// Exact overlap, sweep and character-resolution tests are unchanged.
+// Boxes are bucketed in a compact 3D grid and candidate lists retain insertion
+// order. Hulls stay sorted by minimum X and use prefix maxima to skip leading
+// non-reachers; terrain queries walk the XZ triangle buckets. The character
+// mover resolves a whole tick with swept SAT tests, then slides along the
+// earliest contact instead of resolving each axis against unswept positions.
 
 const u16 PHYS_LAYER_WORLD   = 1;
 const u16 PHYS_LAYER_ACTOR   = 2;
@@ -131,6 +131,10 @@ class PhysicsTerrain
 	uint[] ray_stamp;
 	int[] ray_candidates;
 	uint ray_generation = 0;
+	int[] sweep_stamp;
+	int[] sweep_candidates;
+	uint sweep_generation = 0;
+	bool[] shared_edges;
 	u16 layer = PHYS_LAYER_WORLD;
 	int id = 0;
 
@@ -157,8 +161,80 @@ class PhysicsTerrain
 		ray_stamp.resize(0);
 		ray_candidates.resize(0);
 		ray_generation = 0;
+		sweep_stamp.resize(0);
+		sweep_candidates.resize(0);
+		sweep_generation = 0;
+		shared_edges.resize(0);
 		uint tri_count = triangles.size() / 3;
 		if (vertices.size() == 0 || tri_count == 0) return false;
+
+		// Index shared triangle edges once. Swept AABB tests treat triangle
+		// edges and corners as solid, which is correct at a mesh boundary but
+		// spuriously catches the box on the internal diagonal between two
+		// coplanar triangles. Adjacent faces already provide that contact.
+		// A shared crease is not an internal diagonal: both sides of it are
+		// real collision geometry and must not be suppressed.
+		Vec3f[] face_normals;
+		face_normals.resize(tri_count);
+		for (uint t = 0; t < tri_count; t++)
+		{
+			Vec3f a = vertices[triangles[t * 3]];
+			Vec3f b = vertices[triangles[t * 3 + 1]];
+			Vec3f c = vertices[triangles[t * 3 + 2]];
+			Vec3f n = PhysCross(b - a, c - a);
+			float length = n.Length();
+			if (length > 0.000001f) n /= length;
+			face_normals[t] = n;
+		}
+		int[] vertex_head;
+		int[] triangle_next;
+		vertex_head.resize(vertices.size());
+		triangle_next.resize(triangles.size());
+		for (uint i = 0; i < vertex_head.size(); i++) vertex_head[i] = -1;
+		for (uint t = 0; t < tri_count; t++)
+		{
+			for (uint k = 0; k < 3; k++)
+			{
+				uint vertex = triangles[t * 3 + k];
+				triangle_next[t * 3 + k] = vertex_head[vertex];
+				vertex_head[vertex] = int(t * 3 + k);
+			}
+		}
+		shared_edges.resize(triangles.size());
+		for (uint i = 0; i < shared_edges.size(); i++) shared_edges[i] = false;
+		for (uint t = 0; t < tri_count; t++)
+		{
+			for (uint e = 0; e < 3; e++)
+			{
+				uint vertex_a = triangles[t * 3 + e];
+				uint vertex_b = triangles[t * 3 + (e + 1) % 3];
+				int link = vertex_head[vertex_a];
+				while (link >= 0)
+				{
+					int other = link / 3;
+					if (uint(other) != t)
+					{
+						bool shares_edge = false;
+						for (uint k = 0; k < 3; k++)
+						{
+							if (triangles[uint(other) * 3 + k] == vertex_b)
+							{
+								shares_edge = true;
+								break;
+							}
+						}
+						if (shares_edge
+							&& Maths::Abs(PhysDot(face_normals[t],
+								face_normals[uint(other)])) >= 0.999f)
+						{
+							shared_edges[t * 3 + e] = true;
+							break;
+						}
+					}
+					link = triangle_next[link];
+				}
+			}
+		}
 
 		bounds_min = vertices[0];
 		bounds_max = vertices[0];
@@ -502,6 +578,66 @@ class PhysicsTerrain
 		SortTerrainRayCandidates();
 	}
 
+	// Collect every triangle whose XZ bucket can meet the swept AABB. The
+	// footprint, not just the centre line, matters for a volume sweep.
+	void GatherSweepCandidates(Vec3f start, Vec3f delta, Vec3f half_extents)
+	{
+		sweep_candidates.resize(0);
+		uint tri_count = triangles.size() / 3;
+		if (tri_count == 0 || cells_x <= 0 || cells_z <= 0) return;
+		if (sweep_stamp.size() != tri_count)
+		{
+			sweep_stamp.resize(tri_count);
+			for (uint i = 0; i < tri_count; i++) sweep_stamp[i] = 0;
+			sweep_generation = 0;
+		}
+		sweep_generation++;
+		if (sweep_generation == 0)
+		{
+			for (uint i = 0; i < tri_count; i++) sweep_stamp[i] = 0;
+			sweep_generation = 1;
+		}
+		Vec3f end = start + delta;
+		float qminx = Maths::Min(start.x, end.x) - half_extents.x;
+		float qminz = Maths::Min(start.z, end.z) - half_extents.z;
+		float qmaxx = Maths::Max(start.x, end.x) + half_extents.x;
+		float qmaxz = Maths::Max(start.z, end.z) + half_extents.z;
+		float qminy = Maths::Min(start.y, end.y) - half_extents.y;
+		float qmaxy = Maths::Max(start.y, end.y) + half_extents.y;
+		if (qminx > bounds_max.x || qmaxx < bounds_min.x
+			|| qminz > bounds_max.z || qmaxz < bounds_min.z)
+			return;
+		int ix0 = int((qminx - bounds_min.x) * inv_cell);
+		int ix1 = int((qmaxx - bounds_min.x) * inv_cell);
+		int iz0 = int((qminz - bounds_min.z) * inv_cell);
+		int iz1 = int((qmaxz - bounds_min.z) * inv_cell);
+		if (ix0 < 0) ix0 = 0;
+		if (iz0 < 0) iz0 = 0;
+		if (ix1 >= cells_x) ix1 = cells_x - 1;
+		if (iz1 >= cells_z) iz1 = cells_z - 1;
+		uint generation = sweep_generation;
+		for (int iz = iz0; iz <= iz1; iz++)
+		{
+			for (int ix = ix0; ix <= ix1; ix++)
+			{
+				int cell = iz * cells_x + ix;
+				for (int p = cell_start[cell]; p < cell_start[cell + 1]; p++)
+				{
+					int triangle = cell_triangles[p];
+					if (sweep_stamp[triangle] == generation) continue;
+					sweep_stamp[triangle] = generation;
+					Vec3f ta = vertices[triangles[triangle * 3 + 0]];
+					Vec3f tb = vertices[triangles[triangle * 3 + 1]];
+					Vec3f tc = vertices[triangles[triangle * 3 + 2]];
+					if (Maths::Max(ta.y, Maths::Max(tb.y, tc.y)) < qminy
+						|| Maths::Min(ta.y, Maths::Min(tb.y, tc.y)) > qmaxy)
+						continue;
+					sweep_candidates.insertLast(triangle);
+				}
+			}
+		}
+	}
+
 	bool Raycast(Vec3f start, Vec3f end, float&out hit_t,
 		Vec3f&out hit_normal)
 	{
@@ -840,6 +976,359 @@ bool RayAABB(Vec3f start, Vec3f end, AABB box, float&out hit_t,
 	if (hit_axis == 0) normal.x = hit_sign;
 	else if (hit_axis == 1) normal.y = hit_sign;
 	else if (hit_axis == 2) normal.z = hit_sign;
+	return true;
+}
+
+// Segment against the AABB expanded by the mover's extents. This is kept
+// separate from RayAABB so a box resting exactly on a plane still reports the
+// contact (the ray version only records the axis that *increased* tmin).
+bool PhysicsSweepBox(Vec3f start, Vec3f delta, Vec3f half_extents, AABB box,
+	float&out hit_t, Vec3f&out hit_normal, bool&out from_overlap)
+{
+	Vec3f lo = box.min - half_extents;
+	Vec3f hi = box.max + half_extents;
+	float latest_entry = -1000000000.0f;
+	float t_exit = 1.0f;
+	Vec3f entry_normal;
+	bool found = false;
+	float overlap_depth = 1000000000.0f;
+	Vec3f overlap_normal;
+	from_overlap = false;
+
+	// Test Y first. When a descending box reaches a top edge and a side at
+	// the same instant, the top is the support contact, matching the old
+	// vertical-first mover instead of making the edge behave like a wall.
+	for (uint ai = 0; ai < 3; ai++)
+	{
+		uint axis = ai == 0 ? 1 : (ai == 1 ? 0 : 2);
+		float p = axis == 0 ? start.x : (axis == 1 ? start.y : start.z);
+		float d = axis == 0 ? delta.x : (axis == 1 ? delta.y : delta.z);
+		float lower = axis == 0 ? lo.x : (axis == 1 ? lo.y : lo.z);
+		float upper = axis == 0 ? hi.x : (axis == 1 ? hi.y : hi.z);
+		Vec3f axis_normal;
+		if (axis == 0) axis_normal = Vec3f(1.0f, 0.0f, 0.0f);
+		else if (axis == 1) axis_normal = Vec3f(0.0f, 1.0f, 0.0f);
+		else axis_normal = Vec3f(0.0f, 0.0f, 1.0f);
+
+		if (d > -0.0000001f && d < 0.0000001f)
+		{
+			if (p < lower - 0.000001f || p > upper + 0.000001f)
+				return false;
+			float closeness = p - lower;
+			float farness = upper - p;
+			if (closeness < 0.0f || farness < 0.0f) return false;
+			float pen = closeness < farness ? closeness : farness;
+			Vec3f candidate_normal = closeness <= farness
+				? -axis_normal : axis_normal;
+			if (pen < overlap_depth)
+			{
+				overlap_depth = pen;
+				overlap_normal = candidate_normal;
+			}
+			continue;
+		}
+		float t1 = (lower - p) / d;
+		float t2 = (upper - p) / d;
+		Vec3f n1 = -axis_normal;
+		Vec3f n2 = axis_normal;
+		if (t1 > t2)
+		{
+			float swap_t = t1;
+			t1 = t2;
+			t2 = swap_t;
+			Vec3f swap_n = n1;
+			n1 = n2;
+			n2 = swap_n;
+		}
+		if (t1 <= 0.0f)
+		{
+			float closeness = p - lower;
+			float farness = upper - p;
+			if (closeness >= 0.0f && farness >= 0.0f)
+			{
+				float pen = closeness < farness ? closeness : farness;
+				Vec3f candidate_normal = closeness <= farness
+					? -axis_normal : axis_normal;
+				if (pen < overlap_depth)
+				{
+					overlap_depth = pen;
+					overlap_normal = candidate_normal;
+				}
+			}
+		}
+		if (t1 > latest_entry + 0.000001f
+			|| (Maths::Abs(t1 - latest_entry) <= 0.000001f
+				&& Maths::Abs(n1.y) > Maths::Abs(entry_normal.y)))
+		{
+			latest_entry = t1;
+			entry_normal = n1;
+			found = true;
+		}
+		if (t2 < t_exit) t_exit = t2;
+		if (latest_entry > t_exit + 0.000001f) return false;
+	}
+	if (!found || latest_entry > 1.0f || t_exit <= 0.0000001f) return false;
+	if (latest_entry <= 0.0f && overlap_depth < 1000000000.0f)
+	{
+		hit_t = 0.0f;
+		hit_normal = overlap_normal;
+		from_overlap = true;
+	}
+	else
+	{
+		hit_t = latest_entry;
+		hit_normal = entry_normal;
+	}
+	return true;
+}
+
+// Swept AABB against a convex hull. The SAT axes are the same ones used by
+// PhysicsHullSAT, but each axis contributes the interval of time during which
+// its projections overlap. The intersection of those intervals gives the
+// first contact time and its separating normal.
+bool PhysicsSweepHull(Vec3f start, Vec3f delta, Vec3f half_extents,
+	PhysicsHull@ hull, float&out hit_t, Vec3f&out hit_normal,
+	bool&out from_overlap)
+{
+	Vec3f[] axes;
+	for (uint i = 0; i < hull.normals.size(); i++)
+		axes.insertLast(hull.normals[i]);
+	axes.insertLast(Vec3f(1.0f, 0.0f, 0.0f));
+	axes.insertLast(Vec3f(0.0f, 1.0f, 0.0f));
+	axes.insertLast(Vec3f(0.0f, 0.0f, 1.0f));
+	for (uint e = 0; e < hull.edge_a.size(); e++)
+	{
+		Vec3f edge = hull.vertices[hull.edge_b[e]]
+			- hull.vertices[hull.edge_a[e]];
+		axes.insertLast(PhysCross(edge, Vec3f(1.0f, 0.0f, 0.0f)));
+		axes.insertLast(PhysCross(edge, Vec3f(0.0f, 1.0f, 0.0f)));
+		axes.insertLast(PhysCross(edge, Vec3f(0.0f, 0.0f, 1.0f)));
+	}
+
+	float latest_entry = -1000000000.0f;
+	float t_exit = 1.0f;
+	Vec3f entry_normal;
+	bool found = false;
+	float overlap_depth = 1000000000.0f;
+	Vec3f overlap_normal;
+	from_overlap = false;
+	for (uint i = 0; i < axes.size(); i++)
+	{
+		Vec3f axis = axes[i];
+		float length = axis.Length();
+		if (length < 0.00001f) continue;
+		axis /= length;
+		float hmin = 1000000000.0f;
+		float hmax = -1000000000.0f;
+		for (uint v = 0; v < hull.vertices.size(); v++)
+		{
+			float p = PhysDot(axis, hull.vertices[v]);
+			if (p < hmin) hmin = p;
+			if (p > hmax) hmax = p;
+		}
+		float extent = half_extents.x * Maths::Abs(axis.x)
+			+ half_extents.y * Maths::Abs(axis.y)
+			+ half_extents.z * Maths::Abs(axis.z);
+		float lower = hmin - extent;
+		float upper = hmax + extent;
+		float p = PhysDot(axis, start);
+		float d = PhysDot(axis, delta);
+		if (d > -0.0000001f && d < 0.0000001f)
+		{
+			if (p < lower - 0.000001f || p > upper + 0.000001f)
+				return false;
+			float closeness = p - lower;
+			float farness = upper - p;
+			if (closeness < 0.0f || farness < 0.0f) return false;
+			float pen = closeness < farness ? closeness : farness;
+			Vec3f candidate_normal = closeness <= farness
+				? -axis : axis;
+			if (pen < overlap_depth)
+			{
+				overlap_depth = pen;
+				overlap_normal = candidate_normal;
+			}
+			continue;
+		}
+		float t1 = (lower - p) / d;
+		float t2 = (upper - p) / d;
+		Vec3f n1 = -axis;
+		Vec3f n2 = axis;
+		if (t1 > t2)
+		{
+			float swap_t = t1;
+			t1 = t2;
+			t2 = swap_t;
+			Vec3f swap_n = n1;
+			n1 = n2;
+			n2 = swap_n;
+		}
+		if (t1 <= 0.0f)
+		{
+			float closeness = p - lower;
+			float farness = upper - p;
+			if (closeness >= 0.0f && farness >= 0.0f)
+			{
+				float pen = closeness < farness ? closeness : farness;
+				Vec3f candidate_normal = closeness <= farness ? -axis : axis;
+				if (pen < overlap_depth)
+				{
+					overlap_depth = pen;
+					overlap_normal = candidate_normal;
+				}
+			}
+		}
+		if (t1 > latest_entry + 0.000001f
+			|| (Maths::Abs(t1 - latest_entry) <= 0.000001f
+				&& Maths::Abs(n1.y) > Maths::Abs(entry_normal.y)))
+		{
+			latest_entry = t1;
+			entry_normal = n1;
+			found = true;
+		}
+		if (t2 < t_exit) t_exit = t2;
+		if (latest_entry > t_exit + 0.000001f) return false;
+	}
+	if (!found || latest_entry > 1.0f || t_exit <= 0.0000001f) return false;
+	if (latest_entry <= 0.0f && overlap_depth < 1000000000.0f)
+	{
+		hit_t = 0.0f;
+		hit_normal = overlap_normal;
+		from_overlap = true;
+	}
+	else
+	{
+		hit_t = latest_entry;
+		hit_normal = entry_normal;
+	}
+	return true;
+}
+
+// Swept AABB against a triangle (the thin terrain primitive). Projection on
+// the triangle normal makes this a two-sided slab; the nine edge cross axes
+// cover contacts at triangle edges and corners.
+bool PhysicsSweepTriangle(Vec3f start, Vec3f delta, Vec3f half_extents,
+	Vec3f a, Vec3f b, Vec3f c, float&out hit_t, Vec3f&out hit_normal,
+	int&out hit_edge, bool&out from_overlap)
+{
+	Vec3f[] axes;
+	Vec3f ab = b - a;
+	Vec3f bc = c - b;
+	Vec3f ca = a - c;
+	axes.insertLast(PhysCross(ab, c - a));
+	// Prefer the face normal over the box's up axis on a corner tie.
+	axes.insertLast(Vec3f(1.0f, 0.0f, 0.0f));
+	axes.insertLast(Vec3f(0.0f, 1.0f, 0.0f));
+	axes.insertLast(Vec3f(0.0f, 0.0f, 1.0f));
+	for (uint e = 0; e < 3; e++)
+	{
+		Vec3f edge = e == 0 ? ab : (e == 1 ? bc : ca);
+		axes.insertLast(PhysCross(edge, Vec3f(1.0f, 0.0f, 0.0f)));
+		axes.insertLast(PhysCross(edge, Vec3f(0.0f, 1.0f, 0.0f)));
+		axes.insertLast(PhysCross(edge, Vec3f(0.0f, 0.0f, 1.0f)));
+	}
+
+	float latest_entry = -1000000000.0f;
+	float t_exit = 1.0f;
+	Vec3f entry_normal;
+	bool found = false;
+	float overlap_depth = 1000000000.0f;
+	Vec3f overlap_normal;
+	int entry_edge = -1;
+	int overlap_edge = -1;
+	from_overlap = false;
+	for (uint i = 0; i < axes.size(); i++)
+	{
+		Vec3f axis = axes[i];
+		float length = axis.Length();
+		if (length < 0.00001f) continue;
+		axis /= length;
+		float p = PhysDot(axis, start);
+		float d = PhysDot(axis, delta);
+		float ta = PhysDot(axis, a);
+		float tb = PhysDot(axis, b);
+		float tc = PhysDot(axis, c);
+		float hmin = Maths::Min(ta, Maths::Min(tb, tc));
+		float hmax = Maths::Max(ta, Maths::Max(tb, tc));
+		float extent = half_extents.x * Maths::Abs(axis.x)
+			+ half_extents.y * Maths::Abs(axis.y)
+			+ half_extents.z * Maths::Abs(axis.z);
+		float lower = hmin - extent;
+		float upper = hmax + extent;
+		int axis_edge = i >= 4 ? int((i - 4) / 3) : -1;
+		if (d > -0.0000001f && d < 0.0000001f)
+		{
+			if (p < lower - 0.000001f || p > upper + 0.000001f)
+				return false;
+			float closeness = p - lower;
+			float farness = upper - p;
+			if (closeness < 0.0f || farness < 0.0f) return false;
+			float pen = closeness < farness ? closeness : farness;
+			Vec3f candidate_normal = closeness <= farness
+				? -axis : axis;
+			if (pen < overlap_depth)
+			{
+				overlap_depth = pen;
+				overlap_normal = candidate_normal;
+				overlap_edge = axis_edge;
+			}
+			continue;
+		}
+		float t1 = (lower - p) / d;
+		float t2 = (upper - p) / d;
+		Vec3f n1 = -axis;
+		Vec3f n2 = axis;
+		if (t1 > t2)
+		{
+			float swap_t = t1;
+			t1 = t2;
+			t2 = swap_t;
+			Vec3f swap_n = n1;
+			n1 = n2;
+			n2 = swap_n;
+		}
+		if (t1 <= 0.0f)
+		{
+			float closeness = p - lower;
+			float farness = upper - p;
+			if (closeness >= 0.0f && farness >= 0.0f)
+			{
+				float pen = closeness < farness ? closeness : farness;
+				Vec3f candidate_normal = closeness <= farness ? -axis : axis;
+				if (pen < overlap_depth)
+				{
+					overlap_depth = pen;
+					overlap_normal = candidate_normal;
+					overlap_edge = axis_edge;
+				}
+			}
+		}
+		if (t1 > latest_entry + 0.000001f
+			|| (Maths::Abs(t1 - latest_entry) <= 0.000001f
+				&& Maths::Abs(n1.y) > Maths::Abs(entry_normal.y)))
+		{
+			latest_entry = t1;
+			entry_normal = n1;
+			entry_edge = axis_edge;
+			found = true;
+		}
+		if (t2 < t_exit) t_exit = t2;
+		if (latest_entry > t_exit + 0.000001f) return false;
+	}
+	if (!found || latest_entry > 1.0f || t_exit <= 0.0000001f) return false;
+	if (latest_entry <= 0.0f && overlap_depth < 1000000000.0f)
+	{
+		hit_t = 0.0f;
+		hit_normal = overlap_normal;
+		hit_edge = overlap_edge;
+		from_overlap = true;
+	}
+	else
+	{
+		hit_t = latest_entry;
+		hit_normal = entry_normal;
+		hit_edge = entry_edge;
+	}
 	return true;
 }
 
@@ -1664,12 +2153,199 @@ class PhysicsWorld
 		return false;
 	}
 
-	// Integrates velocity and resolves against static boxes in two phases:
-	// vertical first, then horizontal. Resolving the axes separately keeps a
-	// character standing on one box from being pushed inside a neighbouring
-	// box when the two boxes share an edge. was_grounded is the previous
-	// tick's contact state; it allows terrain adhesion without snapping an
-	// airborne actor onto a surface it has not reached yet.
+	// Find the earliest contact of a moving box with any static collider in
+	// the layer. Geometry is visited in stable order; a small absolute time
+	// tolerance resolves exact corner ties in favor of a more upward normal.
+	private bool SweepStatic(Vec3f start, Vec3f delta, Vec3f half_extents,
+		u16 layer_mask, float&out hit_t, Vec3f&out hit_normal, int&out hit_kind,
+		int&out hit_id)
+	{
+		bool found = false;
+		float best_t = 1.000001f;
+		Vec3f best_normal = Vec3f(0.0f, 1.0f, 0.0f);
+		int best_kind = 0;
+		int best_id = -1;
+		Vec3f end = start + delta;
+		Vec3f qmin(Maths::Min(start.x, end.x) - half_extents.x,
+			Maths::Min(start.y, end.y) - half_extents.y,
+			Maths::Min(start.z, end.z) - half_extents.z);
+		Vec3f qmax(Maths::Max(start.x, end.x) + half_extents.x,
+			Maths::Max(start.y, end.y) + half_extents.y,
+			Maths::Max(start.z, end.z) + half_extents.z);
+
+		GatherBoxes(AABB(qmin, qmax), layer_mask);
+		for (uint c = 0; c < box_candidates.size(); c++)
+		{
+			int index = box_candidates[c];
+			PhysicsBox@ entry = boxes[index];
+			if (entry.box.max.x < qmin.x || entry.box.min.x > qmax.x
+				|| entry.box.max.y < qmin.y || entry.box.min.y > qmax.y
+				|| entry.box.max.z < qmin.z || entry.box.min.z > qmax.z)
+				continue;
+			float t;
+			Vec3f normal;
+			bool from_overlap;
+			bool box_hit = PhysicsSweepBox(start, delta, half_extents,
+				entry.box, t, normal, from_overlap);
+			// Preserve the established ledge rule: when a descending box
+			// starts at or above a top and its horizontal footprint crosses
+			// that top during the tick, the top supports it. A continuous
+			// sweep otherwise clips the corner an instant early and reports
+			// the side as a wall. This is the discrete landing rule the old
+			// horizontal pass applied after its vertical pass.
+			if (delta.y < 0.0f
+				&& start.y - half_extents.y >= entry.box.max.y - 0.001f)
+			{
+				Vec3f end_min = end - half_extents;
+				Vec3f end_max = end + half_extents;
+				if (end_max.x > entry.box.min.x
+					&& end_min.x < entry.box.max.x
+					&& end_max.z > entry.box.min.z
+					&& end_min.z < entry.box.max.z)
+				{
+					float landing_t = (entry.box.max.y + half_extents.y
+						- start.y) / delta.y;
+					if (landing_t < 0.0f) landing_t = 0.0f;
+					Vec3f landing_position = end;
+					landing_position.y = entry.box.max.y + half_extents.y;
+					if (landing_t <= 1.0f
+						&& (!box_hit || landing_t < t - 0.0001f)
+						&& !OverlapsWorld(landing_position, half_extents,
+							layer_mask))
+					{
+						t = landing_t;
+						normal = Vec3f(0.0f, 1.0f, 0.0f);
+						box_hit = true;
+						from_overlap = true;
+					}
+				}
+			}
+			if (!box_hit)
+				continue;
+			if (t <= 0.0000001f && !from_overlap
+				&& PhysDot(delta, normal) >= -0.0000001f)
+				continue;
+			if (!found || t < best_t - 0.000001f
+				|| (Maths::Abs(t - best_t) <= 0.000001f
+					&& normal.y > best_normal.y))
+			{
+				found = true;
+				if (t < best_t) best_t = t;
+				best_normal = normal;
+				best_kind = 1;
+				best_id = index;
+			}
+		}
+		int hull_first = FirstHullReaching(qmin.x);
+		for (uint i = uint(hull_first); i < hulls.size(); i++)
+		{
+			PhysicsHull@ entry = hulls[i];
+			if (entry.bounds.min.x > qmax.x) break;
+			if (!LayerMatchesHull(entry, layer_mask)) continue;
+			if (entry.bounds.max.x < qmin.x || entry.bounds.max.y < qmin.y
+				|| entry.bounds.min.y > qmax.y || entry.bounds.max.z < qmin.z
+				|| entry.bounds.min.z > qmax.z)
+				continue;
+			float t;
+			Vec3f normal;
+			bool from_overlap;
+			if (!PhysicsSweepHull(start, delta, half_extents, entry, t, normal,
+				from_overlap))
+				continue;
+			if (t <= 0.0000001f && !from_overlap
+				&& PhysDot(delta, normal) >= -0.0000001f)
+				continue;
+			if (!found || t < best_t - 0.000001f
+				|| (Maths::Abs(t - best_t) <= 0.000001f
+					&& normal.y > best_normal.y))
+			{
+				found = true;
+				if (t < best_t) best_t = t;
+				best_normal = normal;
+				best_kind = 2;
+				best_id = entry.id;
+			}
+		}
+		for (uint i = 0; i < terrains.size(); i++)
+		{
+			PhysicsTerrain@ entry = terrains[i];
+			if (!LayerMatchesTerrain(entry, layer_mask)) continue;
+			entry.GatherSweepCandidates(start, delta, half_extents);
+			for (uint c = 0; c < entry.sweep_candidates.size(); c++)
+			{
+				int triangle = entry.sweep_candidates[c];
+				Vec3f a = entry.vertices[entry.triangles[triangle * 3 + 0]];
+				Vec3f b = entry.vertices[entry.triangles[triangle * 3 + 1]];
+				Vec3f d = entry.vertices[entry.triangles[triangle * 3 + 2]];
+				float t;
+				Vec3f normal;
+				int triangle_edge = -1;
+				bool from_overlap;
+				if (!PhysicsSweepTriangle(start, delta, half_extents,
+					a, b, d, t, normal, triangle_edge, from_overlap))
+					continue;
+				if (triangle_edge >= 0
+					&& entry.shared_edges[triangle * 3 + triangle_edge])
+					continue;
+				// A flat terrain top can use the same starting-overlap recovery
+				// as boxes and hulls. Test the triangle's own normal: the
+				// smallest-penetration SAT axis may be box-Y on a slope, so the
+				// returned normal alone cannot tell whether the surface is flat.
+				// Slanted terrain keeps the continuous sweep path: an actor's
+				// footprint necessarily crosses the plane at its corners, so
+				// accepting zero-time fallbacks there would stall slope walking.
+				if (t <= 0.0000001f && PhysDot(delta, normal) >= -0.0000001f)
+				{
+					bool flat_top = false;
+					if (from_overlap && normal.y >= 0.999f)
+					{
+						Vec3f face_normal = PhysCross(b - a, d - a);
+						float face_length = face_normal.Length();
+						flat_top = face_length > 0.00001f
+							&& Maths::Abs(face_normal.y) >= face_length * 0.999f;
+					}
+					if (!flat_top) continue;
+				}
+				if (!found || t < best_t - 0.000001f
+					|| (Maths::Abs(t - best_t) <= 0.000001f
+						&& normal.y > best_normal.y))
+				{
+					found = true;
+					if (t < best_t) best_t = t;
+					best_normal = normal;
+					best_kind = 3;
+					best_id = entry.id;
+				}
+			}
+		}
+		if ((layer_mask & PHYS_LAYER_WORLD) != 0 && delta.y < -0.0000001f)
+		{
+			float floor_t = (half_extents.y - start.y) / delta.y;
+			if (start.y < half_extents.y - 0.0001f) floor_t = 0.0f;
+			if (floor_t >= 0.0f && floor_t <= 1.0f
+				&& (!found || floor_t < best_t))
+			{
+				found = true;
+				best_t = floor_t;
+				best_normal = Vec3f(0.0f, 1.0f, 0.0f);
+				best_kind = 4;
+				best_id = -1;
+			}
+		}
+
+		if (!found) return false;
+		hit_t = best_t;
+		hit_normal = best_normal;
+		hit_kind = best_kind;
+		hit_id = best_id;
+		return true;
+	}
+
+	// Integrates a moving box with collide-and-slide sweeps. A sweep is made
+	// against every static primitive at once, so a single tick has one
+	// chronological contact order instead of separate axis phases. Walkable
+	// contacts keep the horizontal input velocity; steep faces project it out;
+	// the remaining motion slides along the contact plane.
 	PhysicsMoveResult MoveActor(Vec3f position, Vec3f velocity,
 		Vec3f half_extents, float dt, u16 layer_mask = PHYS_LAYER_ALL,
 		bool was_grounded = false)
@@ -1680,367 +2356,116 @@ class PhysicsWorld
 		result.grounded = false;
 		result.ground_normal = Vec3f(0.0f, 1.0f, 0.0f);
 
-		// ---- vertical ------------------------------------------------------
-		float start_y = position.y;
-		result.position.y = start_y + velocity.y * dt;
-
-		if (result.position.y - half_extents.y < 0.0f
-			&& (layer_mask & PHYS_LAYER_WORLD) != 0)
+		Vec3f remaining = velocity * dt;
+		float time_left = 1.0f;
+		for (int iter = 0; iter < 10; iter++)
 		{
-			result.position.y = half_extents.y;
-			if (result.velocity.y < 0.0f) result.velocity.y = 0.0f;
-			result.grounded = true;
-			result.ground_normal = Vec3f(0.0f, 1.0f, 0.0f);
-		}
-
-		Vec3f probe_min = result.position - half_extents;
-		Vec3f probe_max = result.position + half_extents;
-
-		GatherBoxes(AABB(Vec3f(probe_min.x, -1000000000.0f, probe_min.z),
-			Vec3f(probe_max.x, 1000000000.0f, probe_max.z)), layer_mask);
-		for (uint c = 0; c < box_candidates.size(); c++)
-		{
-			PhysicsBox@ entry = boxes[box_candidates[c]];
-			if (entry.box.min.x > probe_max.x) break;
-			if (!LayerMatches(entry, layer_mask)) continue;
-			AABB box = entry.box;
-			if (box.max.x < probe_min.x) continue;
-
-			Vec3f pmin = result.position - half_extents;
-			Vec3f pmax = result.position + half_extents;
-
-			float ox = Maths::Min(pmax.x, box.max.x) - Maths::Max(pmin.x, box.min.x);
-			if (ox <= 0.0f) continue;
-			float oz = Maths::Min(pmax.z, box.max.z) - Maths::Max(pmin.z, box.min.z);
-			if (oz <= 0.0f) continue;
-
-			// Only resolve a vertical contact if the actor crossed the box's
-			// top or bottom plane this tick.
-			float start_bottom = start_y - half_extents.y;
-			float start_top = start_y + half_extents.y;
-			float end_bottom = result.position.y - half_extents.y;
-			float end_top = result.position.y + half_extents.y;
-
-			if (velocity.y <= 0.0f
-				&& start_bottom >= box.max.y - 0.001f
-				&& end_bottom <= box.max.y + 0.001f)
+			if (remaining.Length() < 0.0000001f) break;
+			float hit_t;
+			Vec3f normal;
+			int hit_kind;
+			int hit_id;
+			if (!SweepStatic(result.position, remaining, half_extents, layer_mask,
+				hit_t, normal, hit_kind, hit_id))
 			{
-				result.position.y = box.max.y + half_extents.y;
-				if (result.velocity.y < 0.0f) result.velocity.y = 0.0f;
+				result.position += remaining;
+				break;
+			}
+			if (hit_t < 0.0f) hit_t = 0.0f;
+			if (hit_t > 1.0f) hit_t = 1.0f;
+			result.position += remaining * hit_t;
+			result.position += normal * 0.0005f;
+			remaining *= (1.0f - hit_t);
+			time_left *= (1.0f - hit_t);
+			Vec3f incoming = result.velocity;
+
+			if (normal.y >= PHYS_WALKABLE_SLOPE_COS)
+			{
+				// A walkable contact is support, not a collision that turns
+				// gravity into downhill velocity. Preserve the horizontal
+				// velocity that existed before the contact and follow the
+				// plane's vertical slope for the remaining time.
+				result.velocity = Vec3f(incoming.x, 0.0f, incoming.z);
+				if (!result.grounded || normal.y >= result.ground_normal.y)
+					result.ground_normal = normal;
 				result.grounded = true;
-				result.ground_normal = Vec3f(0.0f, 1.0f, 0.0f);
-			}
-			else if (velocity.y > 0.0f
-				&& start_top <= box.min.y + 0.001f
-				&& end_top >= box.min.y - 0.001f)
-			{
-				result.position.y = box.min.y - half_extents.y;
-				result.velocity.y = 0.0f;
-			}
-		}
-
-		// ---- horizontal ----------------------------------------------------
-		result.position.x += velocity.x * dt;
-		result.position.z += velocity.z * dt;
-
-		probe_min = result.position - half_extents;
-		probe_max = result.position + half_extents;
-
-		int box_cursor = 0; // next original box index to consider
-		// Set when a candidate top turned out to be buried under another
-		// collider, so the retry resolves the same box as a side collision.
-		int blocked_box_top = -1;
-		while (true)
-		{
-			GatherBoxes(AABB(result.position - half_extents,
-				result.position + half_extents), layer_mask);
-			int box_index = -1;
-			for (uint c = 0; c < box_candidates.size(); c++)
-			{
-				if (box_candidates[c] >= box_cursor)
+				if (time_left > 0.000001f)
 				{
-					box_index = box_candidates[c];
-					break;
+					float vx = result.velocity.x;
+					float vz = result.velocity.z;
+					float vy = -(vx * normal.x + vz * normal.z) / normal.y;
+					remaining = Vec3f(vx, vy, vz) * (dt * time_left);
 				}
-			}
-			if (box_index < 0) break;
-			box_cursor = box_index + 1;
-			PhysicsBox@ entry = boxes[box_index];
-			if (entry.box.min.x > probe_max.x) break;
-			if (!LayerMatches(entry, layer_mask)) continue;
-			AABB box = entry.box;
-			if (box.max.x < probe_min.x) continue;
-
-			Vec3f pmin = result.position - half_extents;
-			Vec3f pmax = result.position + half_extents;
-
-			float oy = Maths::Min(pmax.y, box.max.y) - Maths::Max(pmin.y, box.min.y);
-			float ox = Maths::Min(pmax.x, box.max.x) - Maths::Max(pmin.x, box.min.x);
-			if (ox <= 0.0f) continue;
-			float oz = Maths::Min(pmax.z, box.max.z) - Maths::Max(pmin.z, box.min.z);
-			if (oz <= 0.0f) continue;
-			// The horizontal move can carry the actor over a top that was not
-			// under its starting footprint. Resolve that landing here; doing
-			// it on the next tick would classify the small vertical overlap as
-			// a side penetration and push the actor by its full overlap.
-			if (velocity.y <= 0.0f
-				&& start_y - half_extents.y >= box.max.y - 0.001f
-				&& pmin.y <= box.max.y + 0.001f
-				&& box_index != blocked_box_top)
-			{
-				if (result.grounded)
-				{
-					result.position.y = box.max.y + half_extents.y;
-					if (result.velocity.y < 0.0f) result.velocity.y = 0.0f;
-					result.ground_normal = Vec3f(0.0f, 1.0f, 0.0f);
-					continue;
-				}
-				// A lower box in a stack can have a top at this height even
-				// though another solid fills the space above it. Such a top
-				// is an internal seam; treat it as a wall, not as ground.
-				Vec3f landing = result.position;
-				landing.y = box.max.y + half_extents.y;
-				if (!OverlapsWorld(landing, half_extents, layer_mask))
-				{
-					result.position = landing;
-					if (result.velocity.y < 0.0f) result.velocity.y = 0.0f;
-					result.grounded = true;
-					result.ground_normal = Vec3f(0.0f, 1.0f, 0.0f);
-					continue;
-				}
-				blocked_box_top = box_index;
-				box_cursor = box_index;
-				continue;
-			}
-			// A body resting exactly on top of a box can produce a tiny
-			// floating-point overlap; never treat that as a side collision.
-			if (oy <= 0.001f) continue;
-
-			Vec3f box_center = (box.min + box.max) * 0.5f;
-			if (ox <= oz)
-			{
-				if (result.position.x < box_center.x)
-				{
-					result.position.x -= ox;
-					if (result.velocity.x > 0.0f) result.velocity.x = 0.0f;
-				}
-				else
-				{
-					result.position.x += ox;
-					if (result.velocity.x < 0.0f) result.velocity.x = 0.0f;
-				}
+				else remaining = Vec3f(0.0f, 0.0f, 0.0f);
 			}
 			else
 			{
-				if (result.position.z < box_center.z)
+				float vn = PhysDot(result.velocity, normal);
+				if (vn < 0.0f) result.velocity -= normal * vn;
+				remaining -= normal * PhysDot(remaining, normal);
+				if (normal.y > 0.0f)
 				{
-					result.position.z -= oz;
-					if (result.velocity.z > 0.0f) result.velocity.z = 0.0f;
-				}
-				else
-				{
-					result.position.z += oz;
-					if (result.velocity.z < 0.0f) result.velocity.z = 0.0f;
+					// Projecting a horizontal walk into a steep face must not
+					// turn it into upward velocity. Remove the uphill tangent
+					// while keeping a downhill slide component.
+					Vec3f uphill(-normal.x * normal.y,
+						1.0f - normal.y * normal.y,
+						-normal.z * normal.y);
+					float uphill_sq = PhysDot(uphill, uphill);
+					float vu = PhysDot(result.velocity, uphill);
+					if (vu > 0.0f && uphill_sq > 0.000001f)
+						result.velocity -= uphill * (vu / uphill_sq);
+					float ru = PhysDot(remaining, uphill);
+					if (ru > 0.0f && uphill_sq > 0.000001f)
+						remaining -= uphill * (ru / uphill_sq);
 				}
 			}
 		}
 
-		// ---- convex brush hulls -------------------------------------------
-		// Boxes above resolve axis-aligned geometry cheaply. Convex hulls are
-		// resolved by minimum translation; iterate so a corner touching two
-		// brushes settles instead of oscillating between them.
-		Vec3f horizontal_before_hull = Vec3f(result.velocity.x, 0.0f,
-			result.velocity.z);
-		for (int iter = 0; iter < 4; iter++)
+		// Terrain adhesion is a grounded-only convenience. Do it with the same
+		// geometric sweep as everything else: never lift the actor and never
+		// use a centre-column height to teleport it horizontally.
+		// A caller with no velocity can still ask whether it is standing on a
+		// surface. Probe a millimetre either side of the resting height; this
+		// preserves the previous mover's contact result without moving the box.
+		if (remaining.Length() < 0.0000001f && !result.grounded
+			&& result.velocity.y <= 0.0000001f)
 		{
-			bool touched = false;
-			probe_min = result.position - half_extents;
-			probe_max = result.position + half_extents;
-			AABB query(probe_min, probe_max);
-			int hull_first = FirstHullReaching(probe_min.x);
-			for (uint i = uint(hull_first); i < hulls.size(); i++)
+			const float support_probe = 0.0011f;
+			float support_t;
+			Vec3f support_normal;
+			int support_kind;
+			int support_id;
+			if (SweepStatic(result.position + Vec3f(0.0f, support_probe, 0.0f),
+				Vec3f(0.0f, -support_probe * 2.0f, 0.0f), half_extents,
+				layer_mask, support_t, support_normal, support_kind, support_id)
+				&& support_normal.y >= PHYS_WALKABLE_SLOPE_COS)
 			{
-				PhysicsHull@ entry = hulls[i];
-				if (entry.bounds.min.x > probe_max.x) break;
-				if (!LayerMatchesHull(entry, layer_mask)) continue;
-				if (!BoundsOverlap(entry.bounds, query)) continue;
-
-				Vec3f normal;
-				float depth;
-				if (!PhysicsHullSAT(result.position, half_extents, entry,
-					normal, depth))
-					continue;
-
-				if (normal.y >= PHYS_WALKABLE_SLOPE_COS)
-				{
-					// Only accept a walkable face if lifting to it does not
-					// push the actor into another collider. This rejects the
-					// covered top face at a seam between stacked hulls.
-					Vec3f lifted(result.position.x,
-						result.position.y + (depth + 0.0005f) / normal.y,
-						result.position.z);
-					if (OverlapsWorld(lifted, half_extents, layer_mask))
-						continue;
-					// Walkable slope: lift vertically so gravity does not push
-					// the character sideways, and kill the gravity-induced
-					// tangential velocity while preserving movement input.
-					result.position.y = lifted.y;
-					result.velocity.x = horizontal_before_hull.x;
-					result.velocity.z = horizontal_before_hull.z;
-					result.velocity.y = 0.0f;
-					result.grounded = true;
-					if (normal.y > result.ground_normal.y)
-						result.ground_normal = normal;
-				}
-				else
-				{
-					float horizontal_sq = normal.x * normal.x
-						+ normal.z * normal.z;
-					if (normal.y > 0.0f && horizontal_sq > 0.000001f)
-					{
-						// A steep face is a wall, not a lift. Push the actor
-						// out horizontally so following a slope upward cannot
-						// make the head pass through it.
-						float push = (depth + 0.0005f) / horizontal_sq;
-						result.position.x += normal.x * push;
-						result.position.z += normal.z * push;
-					}
-					else
-					{
-						result.position += normal * (depth + 0.0005f);
-					}
-					float vn = PhysDot(result.velocity, normal);
-					if (vn < 0.0f) result.velocity -= normal * vn;
-					if (normal.y > 0.0f && result.velocity.y > 0.0f)
-					{
-						// Projecting a horizontal walk into a steep face used
-						// to turn it into upward velocity. Remove the uphill
-						// tangent while keeping any downhill slide component.
-						Vec3f uphill(-normal.x * normal.y,
-							1.0f - normal.y * normal.y,
-							-normal.z * normal.y);
-						float uphill_sq = PhysDot(uphill, uphill);
-						float vu = PhysDot(result.velocity, uphill);
-						if (vu > 0.0f && uphill_sq > 0.000001f)
-							result.velocity -= uphill * (vu / uphill_sq);
-					}
-				}
-				touched = true;
-				probe_min = result.position - half_extents;
-				probe_max = result.position + half_extents;
-				query = AABB(probe_min, probe_max);
+				result.grounded = true;
+				result.ground_normal = support_normal;
+				result.velocity.y = 0.0f;
 			}
-			if (!touched) break;
 		}
-
-		// ---- displaced terrain -------------------------------------------
-		// Terrain is a thin surface. A surface overhead can be the roof of a
-		// tunnel, so it must never pull the actor upward as if it were solid
-		// ground. Only land on or climb surfaces reachable from the starting
-		// feet. Crossing a higher surface while rising hits its underside.
-		for (uint i = 0; i < terrains.size(); i++)
+		if (was_grounded && !result.grounded && result.velocity.y <= 0.0f)
 		{
-			PhysicsTerrain@ entry = terrains[i];
-			if (!LayerMatchesTerrain(entry, layer_mask)) continue;
-			float ground_y = 0.0f;
-			Vec3f normal;
-			if (!entry.TopHeight(result.position.x, result.position.z,
-				ground_y, normal))
-				continue;
-			float start_foot_y = start_y - half_extents.y;
-			float start_top_y = start_y + half_extents.y;
-			float end_top_y = result.position.y + half_extents.y;
-			float ground_reach = start_foot_y + PHYS_TERRAIN_MAX_CLIMB
-				+ 0.0005f;
-			if (ground_y > ground_reach)
+			float snap_t;
+			Vec3f snap_normal;
+			int snap_kind;
+			int snap_id;
+			if (SweepStatic(result.position, Vec3f(0.0f, -PHYS_TERRAIN_SNAP_DOWN, 0.0f),
+				half_extents, layer_mask, snap_t, snap_normal,
+				snap_kind, snap_id) && snap_kind == 3)
 			{
-				if (end_top_y > ground_y - 0.0005f)
-				{
-					if (result.velocity.y > 0.0f
-						&& start_top_y <= ground_y + 0.0005f)
-					{
-						// Rising through a roof: stop just below its underside.
-						result.position.y = ground_y - half_extents.y - 0.0005f;
-						result.velocity.y = 0.0f;
-					}
-					else
-					{
-						// A tall ledge or overhang the actor cannot step onto
-						// or pass beneath: block the horizontal move. Never
-						// resolve this by lifting toward the surface.
-						result.position.x = position.x;
-						result.position.z = position.z;
-						result.velocity.x = 0.0f;
-						result.velocity.z = 0.0f;
-					}
-				}
-				continue;
-			}
-			float foot_y = result.position.y - half_extents.y;
-			if (foot_y < ground_y - 0.0005f)
-			{
-				float penetration = ground_y - foot_y;
-				float climbed = ground_y - start_foot_y;
-				if (normal.y >= PHYS_WALKABLE_SLOPE_COS
-					&& climbed <= PHYS_TERRAIN_MAX_CLIMB)
-				{
-					result.position.y = ground_y + half_extents.y;
-					if (result.velocity.y < 0.0f) result.velocity.y = 0.0f;
-					result.grounded = true;
-					if (normal.y > result.ground_normal.y)
-						result.ground_normal = normal;
-				}
-				else if (normal.y > 0.05f)
-				{
-					float horizontal_sq = normal.x * normal.x
-						+ normal.z * normal.z;
-					if (horizontal_sq > 0.000001f)
-					{
-						float push = (penetration + 0.0005f) / horizontal_sq;
-						result.position.x += normal.x * push;
-						result.position.z += normal.z * push;
-					}
-					else
-					{
-						result.position.y += penetration + 0.0005f;
-					}
-					float vn = PhysDot(result.velocity, normal);
-					if (vn < 0.0f) result.velocity -= normal * vn;
-					if (result.velocity.y > 0.0f)
-					{
-						Vec3f uphill(-normal.x * normal.y,
-							1.0f - normal.y * normal.y,
-							-normal.z * normal.y);
-						float uphill_sq = PhysDot(uphill, uphill);
-						float vu = PhysDot(result.velocity, uphill);
-						if (vu > 0.0f && uphill_sq > 0.000001f)
-							result.velocity -= uphill * (vu / uphill_sq);
-					}
-				}
-				else
-				{
-					// A near-vertical face too tall to step: undo the
-					// horizontal move rather than teleporting up the cliff.
-					result.position.x = position.x;
-					result.position.z = position.z;
-					result.velocity.x = 0.0f;
-					result.velocity.z = 0.0f;
-				}
-			}
-			else if (was_grounded && !result.grounded && result.velocity.y <= 0.0f
-				&& foot_y - ground_y <= PHYS_TERRAIN_SNAP_DOWN)
-			{
-				result.position.y = ground_y + half_extents.y;
+				result.position += Vec3f(0.0f, -PHYS_TERRAIN_SNAP_DOWN * snap_t, 0.0f)
+					+ snap_normal * 0.0005f;
 				result.velocity.y = 0.0f;
 				result.grounded = true;
-				if (normal.y > result.ground_normal.y)
-					result.ground_normal = normal;
+				if (snap_normal.y > result.ground_normal.y)
+					result.ground_normal = snap_normal;
 			}
 		}
-
 		return result;
 	}
-
 	// Character mover with optional stair stepping. If horizontal movement is
 	// blocked while grounded, try the same move raised by step_height, then
 	// drop onto the step and keep the result if it made more progress.

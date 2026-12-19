@@ -579,6 +579,27 @@ void RunEngineSelfTests()
 	t.Check(Maths::Abs(ramp_slope_pos.y - 0.85f
 		- ramp_slope_pos.x * 0.5f) < 0.05f,
 		"actor follows terrain slope height");
+	t.Check(Maths::Abs(ramp_slope_pos.z) < 0.001f,
+		"walking a terrain slope does not drift along a mesh seam");
+	// Near the high end of a slope the smallest-penetration SAT axis can be
+	// the box's vertical axis rather than the sloped triangle face. That must
+	// not turn into a repeating zero-time support contact which stalls the
+	// actor in place while lifting it.
+	Vec3f ramp_high_pos = ramp_slope_pos;
+	Vec3f ramp_high_vel = ramp_slope_vel;
+	for (int i = 0; i < 20 && ramp_high_pos.x < 3.80f; i++)
+	{
+		ramp_high_vel.x = 2.0f;
+		ramp_high_vel.y -= 25.0f / 30.0f;
+		PhysicsMoveResult r = terrain_ramp_world.MoveActor(ramp_high_pos,
+			ramp_high_vel, Vec3f(0.35f, 0.85f, 0.35f), 1.0f / 30.0f,
+			PHYS_LAYER_WORLD);
+		ramp_high_pos = r.position;
+		ramp_high_vel = r.velocity;
+	}
+	t.Check(ramp_high_pos.x >= 3.80f && ramp_high_pos.y > 2.65f
+		&& ramp_high_pos.y < 2.9f,
+		"actor keeps climbing near the top of a terrain slope");
 
 	// Steep surfaces are walls from their low side. Walking into one must
 	// not convert horizontal input into an upward lift (or an artificial
@@ -685,9 +706,104 @@ void RunEngineSelfTests()
 
 	RunBoxGridSelfTests(t);
 	RunTerrainRaySelfTests(t);
+	RunSweepTouchSelfTests(t);
 
 	Print("[GE] self-test " + t.passed + "/" + (t.passed + t.failed)
 		+ " passed", t.failed == 0 ? PrintColor::GRN : PrintColor::RED);
+}
+
+void RunSweepTouchSelfTests(SelfTestRunner@ t)
+{
+	Vec3f actor_half(0.35f, 0.85f, 0.35f);
+	PhysicsWorld box_overlap_world;
+	box_overlap_world.AddBox(AABB(Vec3f(0, 0, -1), Vec3f(2, 1, 1)),
+		PHYS_LAYER_WORLD);
+	PhysicsMoveResult box_overlap = box_overlap_world.MoveActor(
+		Vec3f(0.75f, 1.0f + actor_half.y - 0.0005f, 0.0f),
+		Vec3f(2.0f, 0.0f, 0.0f), actor_half, 1.0f / 30.0f,
+		PHYS_LAYER_WORLD);
+	t.Check(box_overlap.grounded && box_overlap.position.x > 0.75f
+		&& !box_overlap_world.OverlapsWorld(box_overlap.position, actor_half,
+			PHYS_LAYER_WORLD),
+		"a box starting slightly inside a top depenetrates while sliding");
+
+	PhysicsWorld hull_overlap_world;
+	Vec3f[] hull_overlap_verts = {
+		Vec3f(-2, 0, -1), Vec3f(2, 0, -1),
+		Vec3f(-2, 2, -1), Vec3f(2, 2, -1),
+		Vec3f(-2, 0, 1), Vec3f(2, 0, 1),
+		Vec3f(-2, 2, 1), Vec3f(2, 2, 1)
+	};
+	Vec3f[] hull_overlap_normals = {
+		Vec3f(1, 0, 0), Vec3f(-1, 0, 0), Vec3f(0, 1, 0),
+		Vec3f(0, -1, 0), Vec3f(0, 0, 1), Vec3f(0, 0, -1)
+	};
+	float[] hull_overlap_offsets = { 2, 2, 2, 0, 1, 1 };
+	hull_overlap_world.AddHull(hull_overlap_verts, hull_overlap_normals,
+		hull_overlap_offsets, PHYS_LAYER_WORLD);
+	PhysicsMoveResult hull_overlap = hull_overlap_world.MoveActor(
+		Vec3f(0.0f, 2.0f + actor_half.y - 0.0005f, 0.0f),
+		Vec3f(2.0f, 0.0f, 0.0f), actor_half, 1.0f / 30.0f,
+		PHYS_LAYER_WORLD);
+	t.Check(hull_overlap.grounded && hull_overlap.position.x > 0.0f
+		&& !hull_overlap_world.OverlapsWorld(hull_overlap.position,
+			actor_half, PHYS_LAYER_WORLD),
+		"a hull starting slightly inside a top depenetrates while sliding");
+
+	// Shared coplanar diagonals are internal seams, but a shared edge between
+	// non-coplanar triangles is a real ridge and must stay collidable.
+	PhysicsWorld ridge_world;
+	Vec3f[] ridge_verts = {
+		Vec3f(0, 2, -1), Vec3f(0, 2, 1),
+		Vec3f(-1, 0, 0), Vec3f(1, 0, 0)
+	};
+	uint16[] ridge_indices = { 0, 1, 2, 0, 1, 3 };
+	ridge_world.AddTerrain(ridge_verts, ridge_indices, PHYS_LAYER_WORLD);
+	t.Check(!ridge_world.GetTerrain(0).shared_edges[0]
+		&& !ridge_world.GetTerrain(0).shared_edges[3],
+		"a non-coplanar terrain ridge is not an internal seam");
+	Vec3f[] flat_ridge_verts = {
+		Vec3f(-4, 2, -4), Vec3f(4, 2, -4),
+		Vec3f(-4, 2, 4), Vec3f(4, 2, 4)
+	};
+	uint16[] flat_ridge_indices = { 0, 2, 1, 1, 2, 3 };
+	PhysicsWorld flat_ridge_world;
+	flat_ridge_world.AddTerrain(flat_ridge_verts, flat_ridge_indices,
+		PHYS_LAYER_WORLD);
+	t.Check(flat_ridge_world.GetTerrain(0).shared_edges[1]
+		&& flat_ridge_world.GetTerrain(0).shared_edges[3],
+		"a coplanar terrain diagonal remains an internal seam");
+	PhysicsMoveResult flat_overlap = flat_ridge_world.MoveActor(
+		Vec3f(0.0f, 2.0f + actor_half.y - 0.0005f, 0.0f),
+		Vec3f(2.0f, 0.0f, 0.0f), actor_half, 1.0f / 30.0f,
+		PHYS_LAYER_WORLD);
+	t.Check(flat_overlap.grounded && flat_overlap.position.x > 0.0f
+		&& !flat_ridge_world.OverlapsWorld(flat_overlap.position, actor_half,
+			PHYS_LAYER_WORLD),
+		"flat terrain depenetrates a starting box while allowing tangential motion");
+	PhysicsMoveResult ridge = ridge_world.MoveActor(Vec3f(0, 3, 0),
+		Vec3f(0, -2, 0), Vec3f(0.2f, 0.2f, 0.2f), 1.0f,
+		PHYS_LAYER_WORLD);
+	t.Check(ridge.position.y > 2.0f
+		&& !ridge_world.OverlapsWorld(ridge.position,
+			Vec3f(0.2f, 0.2f, 0.2f), PHYS_LAYER_WORLD),
+		"a falling box cannot pass through a non-coplanar terrain ridge");
+	PhysicsMoveResult box_rest = box_overlap_world.MoveActor(
+		Vec3f(0.75f, 1.0f + actor_half.y, 0.0f), Vec3f(0.0f, 0.0f, 0.0f),
+		actor_half, 1.0f / 30.0f, PHYS_LAYER_WORLD);
+	t.Check(box_rest.grounded
+		&& Maths::Abs(box_rest.position.y - 1.0f - actor_half.y) < 0.0001f,
+		"a resting actor with zero velocity is still grounded");
+
+	float corner_t;
+	Vec3f corner_normal;
+	bool corner_overlap = false;
+	bool corner_hit = PhysicsSweepBox(Vec3f(-0.5f, 1.95f, 1.5f),
+		Vec3f(0.1666667f, -0.1111111f, 0.0f), actor_half,
+		AABB(Vec3f(0, 0, 0), Vec3f(3, 1, 3)), corner_t, corner_normal,
+		corner_overlap);
+	t.Check(corner_hit && Maths::Abs(corner_t - 0.9f) < 0.0001f
+		&& corner_normal.y > 0.5f, "a box corner prefers the top contact");
 }
 
 void RunBoxGridSelfTests(SelfTestRunner@ t)
