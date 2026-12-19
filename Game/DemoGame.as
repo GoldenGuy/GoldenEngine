@@ -8,6 +8,7 @@
 #include "Entities/ProjectileEntity.as"
 #include "Entities/GroundEntity.as"
 #include "Entities/SkyboxEntity.as"
+#include "Entities/TestCubeEntity.as"
 #include "Water.as"
 
 #include "PlayerInput.as"
@@ -67,6 +68,9 @@ class DemoGame : Game
 
 		SkyboxEntity skybox;
 		registry.Register(4, "skybox", skybox.SchemaHash());
+
+		TestCubeEntity test_cube;
+		registry.Register(6, "test_cube", test_cube.SchemaHash());
 	}
 
 	void OnInit()
@@ -87,6 +91,7 @@ class DemoGame : Game
 			spawn_points = level.spawns;
 			SpawnLevelWorld(this, level);
 		}
+		SpawnTestCube(this, level);
 		EnsurePlayerEntities();
 	}
 
@@ -122,6 +127,7 @@ class DemoGame : Game
 		if (type == 3) return @ProjectileEntity();
 		if (type == 4) return @SkyboxEntity();
 		if (type == 5) return @GroundEntity();
+		if (type == 6) return @TestCubeEntity();
 		return null;
 	}
 
@@ -235,6 +241,7 @@ class DemoGame : Game
 	void TickServer()
 	{
 		EnsurePlayerEntities();
+		GetPhysics().Step(1.0f / float(getTicksASecond()));
 		entities.Tick();
 		TickPlayerFiring(entities);
 		ResolveProjectileHits(entities);
