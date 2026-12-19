@@ -8,7 +8,8 @@ const float TEST_CUBE_PICKUP_RANGE = 3.5f;
 const float TEST_CUBE_CARRY_DISTANCE = 1.65f;
 const float TEST_CUBE_CARRY_HEIGHT = PLAYER_EYE_HEIGHT;
 const float TEST_CUBE_MIN_CARRY_DISTANCE = 0.55f;
-const float TEST_CUBE_LINEAR_DRAG = 4.0f;
+const float TEST_CUBE_AIR_DRAG = 0.25f;
+const float TEST_CUBE_SLIDING_DRAG = 4.0f;
 const float TEST_CUBE_MAX_CARRY_SPEED = 24.0f;
 
 class TestCubeEntity : Entity
@@ -30,7 +31,8 @@ class TestCubeEntity : Entity
 			Vec3f(TEST_CUBE_HALF_EXTENT, TEST_CUBE_HALF_EXTENT,
 				TEST_CUBE_HALF_EXTENT),
 			PHYS_LAYER_ACTOR, PHYS_LAYER_WORLD | PHYS_LAYER_ACTOR);
-		body.linear_drag = TEST_CUBE_LINEAR_DRAG;
+		body.air_drag = TEST_CUBE_AIR_DRAG;
+		body.sliding_drag = TEST_CUBE_SLIDING_DRAG;
 	}
 
 	void TickServer()
