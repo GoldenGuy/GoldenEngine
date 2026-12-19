@@ -89,5 +89,6 @@ class PlayerInputController
 		input.Set(InputBit::sprint,  controls.isKeyPressed(KEY_LSHIFT));
 		input.Set(InputBit::fire1,   controls.mousePressed1);
 		input.Set(InputBit::fire2,   controls.mousePressed2);
+		input.Set(InputBit::interact, controls.isKeyPressed(KEY_KEY_E));
 	}
 }

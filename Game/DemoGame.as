@@ -243,6 +243,7 @@ class DemoGame : Game
 		EnsurePlayerEntities();
 		GetPhysics().Step(1.0f / float(getTicksASecond()));
 		entities.Tick();
+		TickTestCubes(entities);
 		TickPlayerFiring(entities);
 		ResolveProjectileHits(entities);
 	}

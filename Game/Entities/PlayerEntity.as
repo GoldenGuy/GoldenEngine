@@ -91,8 +91,10 @@ class PlayerEntity : Entity
 	u32 last_input_seq = 0; // server: last input consumed by TickServer
 	InputState last_input;  // server: last input ticked (not replicated)
 	bool prev_fire1 = false;
+	bool prev_interact = false;
 	bool jump_was_held = false;
 	bool fire_pressed = false; // one-tick edge, consumed by DemoGame
+	bool interact_pressed = false; // one-tick edge, consumed by test-cube pickup
 	float respawn_timer = 0.0f; // server only
 
 	PlayerEntity()
@@ -151,6 +153,7 @@ class PlayerEntity : Entity
 		float dt = 1.0f / float(getTicksASecond());
 		InputState input;
 		bool has_input = GetNetwork().GetInput(owner_netid, input);
+		interact_pressed = false;
 		if (has_input)
 		{
 			last_input_seq = input.seq;
@@ -159,6 +162,10 @@ class PlayerEntity : Entity
 			bool firing = input.Has(InputBit::fire1);
 			fire_pressed = firing && !prev_fire1;
 			prev_fire1 = firing;
+
+			bool interacting = input.Has(InputBit::interact);
+			interact_pressed = interacting && !prev_interact;
+			prev_interact = interacting;
 		}
 
 		// While dead, keep consuming inputs so prediction acks stay current,
@@ -166,6 +173,8 @@ class PlayerEntity : Entity
 		if (!alive.Get())
 		{
 			fire_pressed = false;
+			interact_pressed = false;
+			prev_interact = false;
 			respawn_timer -= dt;
 			if (respawn_timer <= 0.0f) Respawn();
 			return;
@@ -187,6 +196,7 @@ class PlayerEntity : Entity
 
 		alive.Set(false);
 		fire_pressed = false;
+		interact_pressed = false;
 		respawn_timer = PLAYER_RESPAWN_TIME;
 		deaths.Set(deaths.Get() + 1);
 	}
@@ -201,7 +211,9 @@ class PlayerEntity : Entity
 		vel_z.Set(0.0f);
 		jump_was_held = false;
 		prev_fire1 = false;
+		prev_interact = false;
 		fire_pressed = false;
+		interact_pressed = false;
 		respawn_timer = 0.0f;
 		SetPosition(PlayerSpawnPosition(owner_netid));
 	}

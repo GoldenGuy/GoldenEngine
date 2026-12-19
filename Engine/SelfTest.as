@@ -422,6 +422,7 @@ void RunEngineSelfTests()
 	input.pitch = -12.25f;
 	input.Set(InputBit::forward, true);
 	input.Set(InputBit::fire1, true);
+	input.Set(InputBit::interact, true);
 	CBitStream stream;
 	input.Write(stream);
 	stream.ResetBitIndex();
@@ -431,6 +432,7 @@ void RunEngineSelfTests()
 		&& decoded.pitch < -12.2f && decoded.pitch > -12.3f
 		&& decoded.Has(InputBit::forward)
 		&& decoded.Has(InputBit::fire1)
+		&& decoded.Has(InputBit::interact)
 		&& !decoded.Has(InputBit::back), "input state round-trip");
 
 	// Displaced terrain: a thin indexed triangle mesh. Space beneath it is

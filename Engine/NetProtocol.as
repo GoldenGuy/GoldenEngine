@@ -39,7 +39,7 @@ class NetCommandIDs
 
 NetCommandIDs net_cmds;
 
-const u8  GE_PROTOCOL_VERSION    = 8;
+const u8  GE_PROTOCOL_VERSION    = 9;
 const u8  GE_SNAPSHOT_HZ         = 30;
 const u32 GE_MAX_PACKET_BITS     = 30000;  // below the observed command limit
 const u16 GE_NULL_ID             = 0xFFFF;
@@ -61,7 +61,8 @@ namespace InputBit
 		jump    = 16,
 		sprint  = 32,
 		fire1   = 64,
-		fire2   = 128
+		fire2   = 128,
+		interact = 256
 	}
 }
 
@@ -69,7 +70,7 @@ class InputState
 {
 	float yaw = 0.0f;   // degrees
 	float pitch = 0.0f; // degrees
-	u8 bits = 0;
+	u16 bits = 0;
 	u32 seq = 0;        // local prediction sequence; sent in the packet header
 
 	void Clear()
@@ -79,8 +80,8 @@ class InputState
 		bits = 0;
 	}
 
-	bool Has(u8 bit) const { return (bits & bit) != 0; }
-	void Set(u8 bit, bool on)
+	bool Has(u16 bit) const { return (bits & bit) != 0; }
+	void Set(u16 bit, bool on)
 	{
 		if (on) bits |= bit;
 		else    bits &= ~bit;
@@ -90,14 +91,14 @@ class InputState
 	{
 		stream.write_f32(yaw);
 		stream.write_f32(pitch);
-		stream.write_u8(bits);
+		stream.write_u16(bits);
 	}
 
 	bool Read(CBitStream@ stream)
 	{
 		if (!stream.saferead_f32(yaw)) return false;
 		if (!stream.saferead_f32(pitch)) return false;
-		if (!stream.saferead_u8(bits)) return false;
+		if (!stream.saferead_u16(bits)) return false;
 		return true;
 	}
 };
