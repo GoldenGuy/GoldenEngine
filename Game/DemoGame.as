@@ -340,7 +340,7 @@ class DemoGame : Game
 
 		Vec3f cam_pos = cam_from_pos.Lerp(cam_to_pos, alpha);
 		camera.position = cam_pos
-			+ Vec3f(0.0f, 1.6f + bob_y, 0.0f) + right * bob_x;
+			+ Vec3f(0.0f, PLAYER_EYE_HEIGHT + bob_y, 0.0f) + right * bob_x;
 		// KAG's Quaternion(roll, pitch, yaw) helper rotates around X, Y, Z.
 		// Camera pitch is around X, yaw around Y, so pass (pitch, yaw, roll).
 		camera.angle = Quaternion(pitch, yaw, roll_deg * Maths::Pi / 180.0f);

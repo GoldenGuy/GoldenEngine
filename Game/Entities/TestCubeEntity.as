@@ -6,7 +6,7 @@
 const float TEST_CUBE_HALF_EXTENT = 0.5f;
 const float TEST_CUBE_PICKUP_RANGE = 3.5f;
 const float TEST_CUBE_CARRY_DISTANCE = 1.65f;
-const float TEST_CUBE_CARRY_HEIGHT = 0.35f;
+const float TEST_CUBE_CARRY_HEIGHT = PLAYER_EYE_HEIGHT;
 const float TEST_CUBE_MIN_CARRY_DISTANCE = 0.55f;
 const float TEST_CUBE_LINEAR_DRAG = 4.0f;
 const float TEST_CUBE_MAX_CARRY_SPEED = 24.0f;
@@ -123,11 +123,34 @@ class TestCubeEntity : Entity
 		carried_by.Set(GE_NULL_ID);
 		if (body is null) return;
 		body.position = GetPosition();
-		// Keep the velocity recorded by the last normal carry tick. Dropping
-		// is deliberately not another Follow, which would erase momentum
-		// when the player has just stopped turning or moving.
+		// Keep the velocity recorded by the latest carry motion. Release()
+		// refreshes it for the tick that is actually being released.
 		body.grounded = false;
 		body.active = true;
+	}
+
+	void Release(PlayerEntity@ player)
+	{
+		if (body is null) return;
+		if (player !is null)
+		{
+			Vec3f next = CarryPosition(player);
+			Vec3f tracked = (next - body.position)
+				* float(getTicksASecond());
+			// If the player was already still this tick, keep the previous
+			// tick's momentum instead of erasing it with a zero delta.
+			if (tracked.Length() > 0.001f)
+			{
+				body.velocity = tracked;
+				float speed = body.velocity.Length();
+				if (speed > TEST_CUBE_MAX_CARRY_SPEED)
+					body.velocity *= TEST_CUBE_MAX_CARRY_SPEED / speed;
+			}
+			body.position = next;
+			body.grounded = false;
+			SetPosition(body.position);
+		}
+		Drop();
 	}
 
 	void Render(float render_tick)
@@ -187,7 +210,7 @@ void TickTestCubes(EntityManager@ entities)
 		if (carrier.interact_pressed)
 		{
 			carrier.interact_pressed = false;
-			cube.Drop();
+			cube.Release(carrier);
 			continue;
 		}
 		cube.Follow(carrier);

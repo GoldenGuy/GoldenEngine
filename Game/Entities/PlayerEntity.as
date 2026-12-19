@@ -14,6 +14,7 @@ const float PLAYER_JUMP_HOLD_GRAVITY = 16.0f;
 const float PLAYER_JUMP_SPEED = 15.0f;
 const float PLAYER_JUMP_CUT = 0.5f;
 const float PLAYER_STEP_HEIGHT = 0.45f;
+const float PLAYER_EYE_HEIGHT = 1.6f;
 
 Vec3f PlayerSpawnPosition(u16 netid)
 {
