@@ -759,6 +759,7 @@ void RunEngineSelfTests()
 	RunTerrainWalkFuzzSelfTests(t);
 	RunTerrainSeamOverlapSelfTest(t);
 	RunViewMathSelfTests(t);
+	RunPlayerHitboxSelfTests(t);
 
 	Print("[GE] self-test " + t.passed + "/" + (t.passed + t.failed)
 		+ " passed", t.failed == 0 ? PrintColor::GRN : PrintColor::RED);
@@ -807,6 +808,32 @@ void RunViewMathSelfTests(SelfTestRunner@ t)
 	Vec3f tilted_right = ViewRight(tilted);
 	t.Check(tilted_right.y > 0.1f && Maths::Abs(tilted_right.z) > 0.8f,
 		"rolled view keeps its lateral axis lateral at 90 degrees");
+}
+
+void RunPlayerHitboxSelfTests(SelfTestRunner@ t)
+{
+	PhysicsWorld world;
+	// Clear of the old body-only top (1.7) but inside the full model height.
+	world.AddBox(AABB(Vec3f(-3.0f, 1.9f, 1.0f), Vec3f(3.0f, 2.2f, 4.0f)),
+		PHYS_LAYER_WORLD);
+
+	InputState input;
+	input.Set(InputBit::forward, true);
+	Vec3f position(0.0f, 0.85f, 0.0f);
+	Vec3f velocity;
+	bool grounded = true;
+	for (int i = 0; i < 90; i++)
+	{
+		PhysicsMoveResult result = SimulatePlayerMoveInWorld(world, position,
+			velocity, input, grounded, false, 1.0f / 30.0f);
+		position = result.position;
+		velocity = result.velocity;
+		grounded = result.grounded;
+	}
+	t.Check(grounded
+		&& position.z > 0.55f && position.z < 0.75f
+		&& Maths::Abs(position.y - 0.85f) < 0.01f,
+		"player hitbox includes the head while feet remain on the ground");
 }
 
 void RunTerrainWalkFuzzSelfTests(SelfTestRunner@ t)

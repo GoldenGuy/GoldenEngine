@@ -17,6 +17,13 @@ const float PLAYER_STEP_HEIGHT = 0.45f;
 const float PLAYER_BODY_HEIGHT = 1.7f;
 const float PLAYER_HEAD_SIZE = 0.45f;
 const float PLAYER_HEAD_CENTER_HEIGHT = 1.05f;
+// The movement hitbox spans the full rendered model: from the bottom of the
+// body through the top of the head. Player position remains the body centre.
+const float PLAYER_HITBOX_HALF_WIDTH = 0.35f;
+const float PLAYER_HITBOX_BOTTOM = -PLAYER_BODY_HEIGHT * 0.5f;
+const float PLAYER_HITBOX_TOP = PLAYER_HEAD_CENTER_HEIGHT + PLAYER_HEAD_SIZE * 0.5f;
+const float PLAYER_HITBOX_CENTER_OFFSET = (PLAYER_HITBOX_TOP + PLAYER_HITBOX_BOTTOM) * 0.5f;
+const float PLAYER_HITBOX_HALF_HEIGHT = (PLAYER_HITBOX_TOP - PLAYER_HITBOX_BOTTOM) * 0.5f;
 // First-person camera and carried objects follow the rendered head position.
 const float PLAYER_EYE_HEIGHT = PLAYER_HEAD_CENTER_HEIGHT;
 
@@ -39,7 +46,8 @@ Vec3f PlayerSpawnPosition(u16 netid)
 
 // Shared by the authoritative server and the predicting client, so both
 // sides apply exactly the same movement/physics rules.
-PhysicsMoveResult SimulatePlayerMove(Vec3f position, Vec3f velocity,
+PhysicsMoveResult SimulatePlayerMoveInWorld(PhysicsWorld@ physics,
+	Vec3f position, Vec3f velocity,
 	InputState input, bool grounded, bool jump_was_held, float dt)
 {
 	float speed = input.Has(InputBit::sprint)
@@ -81,9 +89,13 @@ PhysicsMoveResult SimulatePlayerMove(Vec3f position, Vec3f velocity,
 	velocity.x = horizontal.x;
 	velocity.z = horizontal.z;
 
-	Vec3f half_extents(0.35f, 0.85f, 0.35f);
-	PhysicsMoveResult result = GetPhysics().MoveCharacter(position, velocity,
+	Vec3f hitbox_offset(0.0f, PLAYER_HITBOX_CENTER_OFFSET, 0.0f);
+	Vec3f half_extents(PLAYER_HITBOX_HALF_WIDTH, PLAYER_HITBOX_HALF_HEIGHT,
+		PLAYER_HITBOX_HALF_WIDTH);
+	PhysicsMoveResult result = physics.MoveCharacter(position + hitbox_offset,
+		velocity,
 		half_extents, dt, PLAYER_STEP_HEIGHT, PHYS_LAYER_WORLD, grounded);
+	result.position -= hitbox_offset;
 
 	if (jump_held && !jump_was_held && result.grounded)
 	{
@@ -91,6 +103,13 @@ PhysicsMoveResult SimulatePlayerMove(Vec3f position, Vec3f velocity,
 		result.grounded = false;
 	}
 	return result;
+}
+
+PhysicsMoveResult SimulatePlayerMove(Vec3f position, Vec3f velocity,
+	InputState input, bool grounded, bool jump_was_held, float dt)
+{
+	return SimulatePlayerMoveInWorld(GetPhysics(), position, velocity, input,
+		grounded, jump_was_held, dt);
 }
 
 class PlayerEntity : Entity

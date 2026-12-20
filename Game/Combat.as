@@ -45,9 +45,10 @@ void ResolveProjectileHits(EntityManager@ entities)
 			if (!target.alive.Get()) continue;
 			if (target.owner_netid == projectile.owner_netid) continue;
 
-			// Body plus head. Position is the physics capsule centre.
-			Vec3f center = target.GetPosition() + Vec3f(0.0f, 0.2f, 0.0f);
-			Vec3f half(0.4f, 1.05f, 0.4f);
+			// The damage volume spans the same full model as the movement hitbox.
+			Vec3f center = target.GetPosition()
+				+ Vec3f(0.0f, PLAYER_HITBOX_CENTER_OFFSET, 0.0f);
+			Vec3f half(0.4f, PLAYER_HITBOX_HALF_HEIGHT, 0.4f);
 			float t = 0.0f;
 			Vec3f normal;
 			if (!RayAABB(projectile.prev_position, projectile.GetPosition(),
