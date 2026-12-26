@@ -31,7 +31,8 @@ class RigidCubeEntity : Entity
 		@body = GetPhysics().AddRigidBody(position,
 			Vec3f(RIGID_CUBE_HALF_EXTENT, RIGID_CUBE_HALF_EXTENT,
 				RIGID_CUBE_HALF_EXTENT), orientation,
-			1.0f, PHYS_LAYER_ACTOR, PHYS_LAYER_WORLD);
+			1.0f, PHYS_LAYER_ACTOR,
+			PHYS_LAYER_WORLD | PHYS_LAYER_ACTOR);
 	}
 
 	void TickServer()

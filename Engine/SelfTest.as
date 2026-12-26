@@ -1659,4 +1659,38 @@ void RunRigidBodySelfTests(SelfTestRunner@ t)
 		&& terrain_body.position.y < 1.65f
 		&& terrain_body.velocity.Length() < 0.15f,
 		"rigid box lands on triangle terrain");
+
+	PhysicsWorld pair_world;
+	PhysicsRigidBody@ pair_a = pair_world.AddRigidBody(
+		Vec3f(-0.45f, 5.0f, 0.0f), Vec3f(0.5f, 0.5f, 0.5f),
+		Quaternion(0.0f, 0.0f, 0.0f, 1.0f), 1.0f,
+		PHYS_LAYER_ACTOR, PHYS_LAYER_WORLD | PHYS_LAYER_ACTOR);
+	PhysicsRigidBody@ pair_b = pair_world.AddRigidBody(
+		Vec3f(0.45f, 5.0f, 0.0f), Vec3f(0.5f, 0.5f, 0.5f),
+		Quaternion(0.0f, 0.0f, 0.0f, 1.0f), 1.0f,
+		PHYS_LAYER_ACTOR, PHYS_LAYER_WORLD | PHYS_LAYER_ACTOR);
+	for (int i = 0; i < 45; i++) pair_world.Step(1.0f / 30.0f);
+	t.Check(pair_b.position.x - pair_a.position.x > 0.96f
+		&& pair_a.position.x < -0.47f
+		&& pair_b.position.x > 0.47f
+		&& pair_a.velocity.Length() < 100.0f
+		&& pair_b.velocity.Length() < 100.0f,
+		"overlapping rigid boxes separate under OBB-OBB contact");
+
+	PhysicsWorld mixed_world;
+	mixed_world.AddBox(AABB(Vec3f(-8.0f, 0.0f, -8.0f),
+		Vec3f(8.0f, 1.0f, 8.0f)), PHYS_LAYER_WORLD);
+	PhysicsBody@ test_cube = mixed_world.AddBody(
+		Vec3f(0.0f, 1.5f, 0.0f), Vec3f(0.5f, 0.5f, 0.5f),
+		PHYS_LAYER_ACTOR, PHYS_LAYER_WORLD | PHYS_LAYER_ACTOR);
+	PhysicsRigidBody@ pusher = mixed_world.AddRigidBody(
+		Vec3f(-1.2f, 1.5f, 0.0f), Vec3f(0.5f, 0.5f, 0.5f),
+		Quaternion(0.0f, 0.0f, 0.0f, 1.0f), 1.0f,
+		PHYS_LAYER_ACTOR, PHYS_LAYER_WORLD | PHYS_LAYER_ACTOR);
+	pusher.velocity.x = 6.0f;
+	for (int i = 0; i < 30; i++) mixed_world.Step(1.0f / 30.0f);
+	t.Check(test_cube.position.x > 0.05f
+		&& test_cube.position.x < 4.0f
+		&& pusher.position.x < test_cube.position.x - 0.9f,
+		"a rigid cube pushes an AABB test cube and stays behind it");
 }

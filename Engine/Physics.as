@@ -1577,6 +1577,20 @@ class PhysicsWorld
 			for (int s = 0; s < substeps; s++)
 				RigidBodySubstep(this, body, h);
 		}
+		for (uint i = 0; i < rigid_bodies.size(); i++)
+		{
+			PhysicsRigidBody@ a = rigid_bodies[i];
+			if (a is null || !a.active || !a.dynamic) continue;
+			for (uint j = i + 1; j < rigid_bodies.size(); j++)
+			{
+				PhysicsRigidBody@ b = rigid_bodies[j];
+				if (b is null || !b.active || !b.dynamic
+					|| (a.layer & b.mask) == 0
+					|| (b.layer & a.mask) == 0) continue;
+				for (int iteration = 0; iteration < 3; iteration++)
+					RigidSolveRigidPair(a, b);
+			}
+		}
 	}
 
 	private void ResolveBodyAxis(PhysicsBody@ a, PhysicsBody@ b, int axis,
@@ -2980,6 +2994,133 @@ bool RigidPointInHull(Vec3f p, PhysicsHull@ hull, Vec3f&out normal,
 	return true;
 }
 
+bool RigidObbBoxOverlap(PhysicsRigidBody@ body, AABB box,
+	Vec3f&out normal, float&out depth)
+{
+	Vec3f ca = body.position;
+	Vec3f cb = (box.min + box.max) * 0.5f;
+	Vec3f bh = (box.max - box.min) * 0.5f;
+	Vec3f[] axis(3);
+	axis[0] = body.orientation.opMul(Vec3f(1.0f, 0.0f, 0.0f));
+	axis[1] = body.orientation.opMul(Vec3f(0.0f, 1.0f, 0.0f));
+	axis[2] = body.orientation.opMul(Vec3f(0.0f, 0.0f, 1.0f));
+	Vec3f[] world(3);
+	world[0] = Vec3f(1.0f, 0.0f, 0.0f);
+	world[1] = Vec3f(0.0f, 1.0f, 0.0f);
+	world[2] = Vec3f(0.0f, 0.0f, 1.0f);
+	float[] ae = { body.half_extents.x, body.half_extents.y,
+		body.half_extents.z };
+	float[] be = { bh.x, bh.y, bh.z };
+	float best = 1.0e30f;
+	Vec3f delta = ca - cb;
+
+	// 3 OBB axes, 3 world-box axes, and 9 edge cross products: the full SAT
+	// axis set for two boxes. This is what detects face/edge catches before
+	// any vertex has entered the other solid.
+	for (int pass = 0; pass < 3; pass++)
+	{
+		int count = pass == 2 ? 9 : 3;
+		for (int i = 0; i < count; i++)
+		{
+			Vec3f test;
+			if (pass == 0) test = axis[i];
+			else if (pass == 1) test = world[i];
+			else
+			{
+				int ai = i / 3;
+				int bi = i % 3;
+				test = PhysCross(axis[ai], world[bi]);
+				float len = test.Length();
+				if (len < 0.00001f) continue;
+				test *= 1.0f / len;
+			}
+			float ra = 0.0f;
+			float rb = 0.0f;
+			for (int j = 0; j < 3; j++)
+			{
+				ra += ae[j] * Maths::Abs(PhysDot(axis[j], test));
+				rb += be[j] * Maths::Abs(PhysDot(world[j], test));
+			}
+			float center_sep = PhysDot(delta, test);
+			float overlap = ra + rb - Maths::Abs(center_sep);
+			if (overlap < 0.0f) return false;
+			if (overlap < best)
+			{
+				best = overlap;
+				normal = center_sep >= 0.0f ? test : test * -1.0f;
+			}
+		}
+	}
+	depth = Maths::Max(0.0f, best);
+	return true;
+}
+
+PhysicsRigidContact@[] RigidAppendObbBoxContacts(
+	PhysicsRigidBody@ body, AABB box, Vec3f normal, float depth)
+{
+	PhysicsRigidContact@[] contacts;
+	Vec3f[] corners = RigidBodyCorners(body);
+	bool added = false;
+	for (uint i = 0; i < corners.size(); i++)
+	{
+		Vec3f ignored;
+		float ignored_depth;
+		if (!RigidPointInBox(corners[i], box, ignored, ignored_depth))
+			continue;
+		PhysicsRigidContact@ c = PhysicsRigidContact();
+		c.point = corners[i];
+		c.normal = normal;
+		c.depth = depth;
+		contacts.insertLast(c);
+		added = true;
+	}
+	Quaternion inverse = body.orientation.Inverse();
+	for (int x = 0; x < 2; x++) for (int y = 0; y < 2; y++)
+	for (int z = 0; z < 2; z++)
+	{
+		Vec3f p(x == 0 ? box.min.x : box.max.x,
+			y == 0 ? box.min.y : box.max.y,
+			z == 0 ? box.min.z : box.max.z);
+		Vec3f local = inverse.opMul(p - body.position);
+		if (Maths::Abs(local.x) > body.half_extents.x + 0.0005f
+			|| Maths::Abs(local.y) > body.half_extents.y + 0.0005f
+			|| Maths::Abs(local.z) > body.half_extents.z + 0.0005f)
+			continue;
+		PhysicsRigidContact@ c = PhysicsRigidContact();
+		c.point = p;
+		c.normal = normal;
+		c.depth = depth;
+		contacts.insertLast(c);
+		added = true;
+	}
+	if (!added)
+	{
+		// Edge-edge hit with no contained vertex: use the midpoint of the
+		// opposing support points as the contact location.
+		Vec3f pa = corners[0];
+		Vec3f pb = Vec3f(box.min.x, box.max.y, box.min.z);
+		for (uint i = 1; i < corners.size(); i++)
+			if (PhysDot(corners[i], normal) < PhysDot(pa, normal))
+				pa = corners[i];
+		float lowest = 1.0e30f;
+		for (int bx = 0; bx < 2; bx++) for (int by = 0; by < 2; by++)
+		for (int bz = 0; bz < 2; bz++)
+		{
+			Vec3f p(bx == 0 ? box.min.x : box.max.x,
+				by == 0 ? box.min.y : box.max.y,
+				bz == 0 ? box.min.z : box.max.z);
+			float projection = PhysDot(p, normal);
+			if (projection < lowest) { lowest = projection; pb = p; }
+		}
+		PhysicsRigidContact@ c = PhysicsRigidContact();
+		c.point = (pa + pb) * 0.5f;
+		c.normal = normal;
+		c.depth = depth;
+		contacts.insertLast(c);
+	}
+	return contacts;
+}
+
 PhysicsRigidContact@[] RigidCollectContacts(PhysicsWorld@ world,
 	PhysicsRigidBody@ body)
 {
@@ -2998,9 +3139,8 @@ PhysicsRigidContact@[] RigidCollectContacts(PhysicsWorld@ world,
 	}
 	AABB body_bounds(lo, hi);
 
-	// Static boxes: a touching or intersecting corner has a unique nearest
-	// face. Multiple corners on the same face are intentional: they spread
-	// support impulses and produce torque for tipping and tumbling.
+	// Static boxes use a full oriented-box SAT. Probe contacts alone miss a
+	// face resting on a face or an edge catch when no corner is inside.
 	for (uint b = 0; b < world.BoxCount(); b++)
 	{
 		PhysicsBox@ box = world.GetBox(b);
@@ -3012,17 +3152,14 @@ PhysicsRigidContact@[] RigidCollectContacts(PhysicsWorld@ world,
 			|| body_bounds.max.z < box.box.min.z - 0.0005f
 			|| body_bounds.min.z > box.box.max.z + 0.0005f)
 			continue;
-		for (uint c = 0; c < corners.size(); c++)
+		Vec3f normal;
+		float depth;
+		if (RigidObbBoxOverlap(body, box.box, normal, depth))
 		{
-			Vec3f normal;
-			float depth;
-			if (!RigidPointInBox(corners[c], box.box, normal, depth))
-				continue;
-			PhysicsRigidContact@ contact = PhysicsRigidContact();
-			contact.point = corners[c];
-			contact.normal = normal;
-			contact.depth = depth;
-			contacts.insertLast(contact);
+			PhysicsRigidContact@[] box_contacts =
+				RigidAppendObbBoxContacts(body, box.box, normal, depth);
+			for (uint k = 0; k < box_contacts.size(); k++)
+				contacts.insertLast(box_contacts[k]);
 		}
 	}
 
@@ -3119,6 +3256,167 @@ void RigidSolveContact(PhysicsRigidBody@ body, PhysicsRigidContact@ contact)
 	RigidApplyImpulse(body, tangent * jt, r);
 }
 
+void RigidInteractBodies(PhysicsWorld@ world, PhysicsRigidBody@ rigid)
+{
+	for (uint i = 0; i < world.BodyCount(); i++)
+	{
+		PhysicsBody@ other = world.GetBody(i);
+		if (other is null || !other.active || !other.dynamic
+			|| (other.layer & rigid.mask) == 0
+			|| (rigid.layer & other.mask) == 0)
+			continue;
+		Vec3f normal;
+		float depth;
+		if (!RigidObbBoxOverlap(rigid, other.GetBounds(), normal, depth))
+			continue;
+		if (depth < 0.0001f) continue;
+		// Both bodies are unit mass. Treat the AABB body as a non-rotating
+		// rigid body, so momentum and angular impulse transfer both ways.
+		Vec3f r = rigid.position - normal
+			* (rigid.half_extents.x * 0.65f) - rigid.position;
+		Vec3f vp = rigid.velocity + PhysCross(rigid.angular_velocity, r);
+		float vn = PhysDot(vp - other.velocity, normal);
+		if (vn < 0.0f)
+		{
+			Vec3f rn = PhysCross(r, normal);
+			Vec3f angular = RigidInverseInertia(rigid, rn);
+			float denominator = rigid.inv_mass + 1.0f
+				+ PhysDot(PhysCross(angular, r), normal);
+			float j = -(1.0f + 0.08f) * vn / denominator;
+			RigidApplyImpulse(rigid, normal * j, r);
+			other.velocity -= normal * j;
+			Vec3f vp2 = rigid.velocity
+				+ PhysCross(rigid.angular_velocity, r);
+			Vec3f tangent = vp2 - other.velocity
+				- normal * PhysDot(vp2 - other.velocity, normal);
+			float tl = tangent.Length();
+			if (tl > 0.00001f)
+			{
+				tangent *= 1.0f / tl;
+				float jt = -PhysDot(vp2 - other.velocity, tangent)
+					/ denominator;
+				float limit = 0.55f * j;
+				jt = Maths::Max(-limit, Maths::Min(limit, jt));
+				RigidApplyImpulse(rigid, tangent * jt, r);
+				other.velocity -= tangent * jt;
+			}
+		}
+		float share = rigid.inv_mass / (rigid.inv_mass + 1.0f);
+		rigid.position += normal * (depth * share);
+		other.position -= normal * (depth * (1.0f - share));
+		rigid.grounded = rigid.grounded || normal.y > 0.55f;
+	}
+}
+
+bool RigidObbObbOverlap(PhysicsRigidBody@ a, PhysicsRigidBody@ b,
+	Vec3f&out normal, float&out depth)
+{
+	Vec3f[] aa(3);
+	Vec3f[] ab(3);
+	aa[0] = a.orientation.opMul(Vec3f(1.0f, 0.0f, 0.0f));
+	aa[1] = a.orientation.opMul(Vec3f(0.0f, 1.0f, 0.0f));
+	aa[2] = a.orientation.opMul(Vec3f(0.0f, 0.0f, 1.0f));
+	ab[0] = b.orientation.opMul(Vec3f(1.0f, 0.0f, 0.0f));
+	ab[1] = b.orientation.opMul(Vec3f(0.0f, 1.0f, 0.0f));
+	ab[2] = b.orientation.opMul(Vec3f(0.0f, 0.0f, 1.0f));
+	float[] ea = { a.half_extents.x, a.half_extents.y,
+		a.half_extents.z };
+	float[] eb = { b.half_extents.x, b.half_extents.y,
+		b.half_extents.z };
+	Vec3f delta = a.position - b.position;
+	float best = 1.0e30f;
+	for (int pass = 0; pass < 3; pass++)
+	{
+		int count = pass == 2 ? 9 : 3;
+		for (int i = 0; i < count; i++)
+		{
+			Vec3f test;
+			if (pass == 0) test = aa[i];
+			else if (pass == 1) test = ab[i];
+			else
+			{
+				test = PhysCross(aa[i / 3], ab[i % 3]);
+				float len = test.Length();
+				if (len < 0.00001f) continue;
+				test *= 1.0f / len;
+			}
+			float ra = 0.0f;
+			float rb = 0.0f;
+			for (int j = 0; j < 3; j++)
+			{
+				ra += ea[j] * Maths::Abs(PhysDot(aa[j], test));
+				rb += eb[j] * Maths::Abs(PhysDot(ab[j], test));
+			}
+			float sep = PhysDot(delta, test);
+			float overlap = ra + rb - Maths::Abs(sep);
+			if (overlap < 0.0f) return false;
+			if (overlap < best)
+			{
+				best = overlap;
+				normal = sep >= 0.0f ? test : test * -1.0f;
+			}
+		}
+	}
+	depth = Maths::Max(0.0f, best);
+	return true;
+}
+
+void RigidSolveRigidPair(PhysicsRigidBody@ a, PhysicsRigidBody@ b)
+{
+	Vec3f normal;
+	float depth;
+	if (!RigidObbObbOverlap(a, b, normal, depth)) return;
+	if (depth < 0.00005f) return;
+	Vec3f[] ca = RigidBodyCorners(a);
+	Quaternion invb = b.orientation.Inverse();
+	Vec3f point;
+	bool found = false;
+	for (uint i = 0; i < ca.size(); i++)
+	{
+		Vec3f l = invb.opMul(ca[i] - b.position);
+		if (Maths::Abs(l.x) <= b.half_extents.x
+			&& Maths::Abs(l.y) <= b.half_extents.y
+			&& Maths::Abs(l.z) <= b.half_extents.z)
+		{
+			point = ca[i];
+			found = true;
+			break;
+		}
+	}
+	if (!found) point = (a.position + b.position) * 0.5f - normal * depth;
+	Vec3f ra = point - a.position;
+	Vec3f rb = point - b.position;
+	Vec3f vp = a.velocity + PhysCross(a.angular_velocity, ra)
+		- b.velocity - PhysCross(b.angular_velocity, rb);
+	float vn = PhysDot(vp, normal);
+	if (vn < 0.0f)
+	{
+		Vec3f rna = PhysCross(ra, normal);
+		Vec3f rnb = PhysCross(rb, normal);
+		float denom = a.inv_mass + b.inv_mass
+			+ PhysDot(PhysCross(RigidInverseInertia(a, rna), ra), normal)
+			+ PhysDot(PhysCross(RigidInverseInertia(b, rnb), rb), normal);
+		if (denom > 0.000001f)
+		{
+			float j = -(1.0f + 0.08f) * vn / denom;
+			a.velocity += normal * (j * a.inv_mass);
+			a.angular_velocity += RigidInverseInertia(a,
+				PhysCross(ra, normal * j));
+			b.velocity -= normal * (j * b.inv_mass);
+			b.angular_velocity -= RigidInverseInertia(b,
+				PhysCross(rb, normal * j));
+			a.grounded = true;
+			b.grounded = true;
+		}
+	}
+	float total = a.inv_mass + b.inv_mass;
+	if (total > 0.000001f)
+	{
+		a.position += normal * (depth * a.inv_mass / total);
+		b.position -= normal * (depth * b.inv_mass / total);
+	}
+}
+
 void RigidBodySubstep(PhysicsWorld@ world, PhysicsRigidBody@ body, float h)
 {
 	body.velocity += world.gravity * (body.gravity_scale * h);
@@ -3157,6 +3455,7 @@ void RigidBodySubstep(PhysicsWorld@ world, PhysicsRigidBody@ body, float h)
 	// simpler and keeps both the position and all existing APIs in meters.
 	if (deepest > 0.0002f)
 		body.position += up_normal * (deepest - 0.0001f);
+	RigidInteractBodies(world, body);
 }
 
 PhysicsWorld@ g_physics;
