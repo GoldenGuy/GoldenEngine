@@ -1570,6 +1570,26 @@ void RunTerrainRaySelfTests(SelfTestRunner@ t)
 
 void RunRigidBodySelfTests(SelfTestRunner@ t)
 {
+	// The cube renderer feeds this row-vector matrix straight to KAG. Check
+	// its layout against the quaternion's own vector transform so a later
+	// transposition cannot silently draw every rigid body upside-down.
+	Quaternion matrix_turn = QuatFromAngleAxis(1.234f,
+		Vec3f(0.6f, -0.8f, 0.0f));
+	float[] matrix_values;
+	matrix_values.resize(16);
+	matrix_turn.getMatrix(matrix_values);
+	Vec3f matrix_point(0.37f, -0.52f, 0.76f);
+	Vec3f matrix_rotated(
+		matrix_point.x * matrix_values[0] + matrix_point.y * matrix_values[4]
+			+ matrix_point.z * matrix_values[8],
+		matrix_point.x * matrix_values[1] + matrix_point.y * matrix_values[5]
+			+ matrix_point.z * matrix_values[9],
+		matrix_point.x * matrix_values[2] + matrix_point.y * matrix_values[6]
+			+ matrix_point.z * matrix_values[10]);
+	t.Check((matrix_rotated - matrix_turn.opMul(matrix_point)).Length()
+			< 0.0001f,
+		"quaternion matrix layout rotates vectors in the cube renderer's space");
+
 	PhysicsWorld flat_world;
 	flat_world.AddBox(AABB(Vec3f(-8.0f, 0.0f, -8.0f),
 		Vec3f(8.0f, 1.0f, 8.0f)), PHYS_LAYER_WORLD);
@@ -1728,4 +1748,55 @@ void RunRigidBodySelfTests(SelfTestRunner@ t)
 	}
 	t.Check(stack_ok,
 		"an eight-box rigid stack stays upright on a static floor");
+
+	// A support reaction must not glue an unsupported centre of mass in place.
+	// Only a quarter of this cube's base overlaps the table, so gravity about
+	// the table edge has to tip it over instead of holding it upright.
+	PhysicsWorld overhang_world;
+	overhang_world.AddBox(AABB(Vec3f(-8.0f, 0.0f, -8.0f),
+		Vec3f(0.5f, 1.0f, 8.0f)), PHYS_LAYER_WORLD);
+	PhysicsRigidBody@ overhang = overhang_world.AddRigidBody(
+		Vec3f(0.75f, 1.5f, 0.0f), Vec3f(0.5f, 0.5f, 0.5f),
+		Quaternion(0.0f, 0.0f, 0.0f, 1.0f), 1.0f);
+	float overhang_spin = 0.0f;
+	for (int i = 0; i < 120; i++)
+	{
+		overhang_world.Step(1.0f / 30.0f);
+		overhang_spin = Maths::Max(overhang_spin,
+			overhang.angular_velocity.Length());
+	}
+	Vec3f overhang_up = overhang.orientation.opMul(
+		Vec3f(0.0f, 1.0f, 0.0f));
+	t.Check(overhang_spin > 0.5f && overhang_up.y < 0.9f
+		&& overhang.position.y < 1.35f,
+		"a cube with most of its mass over a table edge tips and falls");
+
+	// The same torque must come from a rigid neighbour, not just static
+	// geometry. The upper cube's centre is past the lower cube's edge, so it
+	// cannot be held flat by an upright-stack shortcut.
+	PhysicsWorld rigged_overhang_world;
+	rigged_overhang_world.AddBox(AABB(Vec3f(-8.0f, 0.0f, -8.0f),
+		Vec3f(8.0f, 1.0f, 8.0f)), PHYS_LAYER_WORLD);
+	PhysicsRigidBody@ base_cube = rigged_overhang_world.AddRigidBody(
+		Vec3f(0.0f, 1.5f, 0.0f), Vec3f(0.5f, 0.5f, 0.5f),
+		Quaternion(0.0f, 0.0f, 0.0f, 1.0f), 1.0f,
+		PHYS_LAYER_ACTOR, rigid_layers);
+	for (int i = 0; i < 20; i++)
+		rigged_overhang_world.Step(1.0f / 30.0f);
+	PhysicsRigidBody@ hanging_cube = rigged_overhang_world.AddRigidBody(
+		Vec3f(0.75f, 2.5f, 0.0f), Vec3f(0.5f, 0.5f, 0.5f),
+		Quaternion(0.0f, 0.0f, 0.0f, 1.0f), 1.0f,
+		PHYS_LAYER_ACTOR, rigid_layers);
+	float hanging_spin = 0.0f;
+	for (int i = 0; i < 120; i++)
+	{
+		rigged_overhang_world.Step(1.0f / 30.0f);
+		hanging_spin = Maths::Max(hanging_spin,
+			hanging_cube.angular_velocity.Length());
+	}
+	Vec3f hanging_up = hanging_cube.orientation.opMul(
+		Vec3f(0.0f, 1.0f, 0.0f));
+	t.Check(hanging_spin > 0.5f && hanging_up.y < 0.9f
+		&& hanging_cube.position.y < 2.35f,
+		"an overhanging rigid cube tips off another rigid cube");
 }

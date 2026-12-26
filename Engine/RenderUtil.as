@@ -210,10 +210,9 @@ void DrawOrientedCube(Vec3f center, Vec3f size, Quaternion orientation,
 	Matrix::MakeIdentity(scale);
 	Matrix::SetScale(scale, size.x, size.y, size.z);
 	rotation.resize(16);
-	// KAG multiplies column vectors by this model matrix. getMatrix() is laid
-	// out for its row-vector multiply path, so using it here drew the inverse
-	// orientation (a cube spinning the opposite way from the simulated one).
-	orientation.getMatrixTransposed(rotation);
+	// KAG transforms mesh vertices with this row-vector matrix layout.
+	// getMatrixTransposed() is its inverse (used by the view matrix).
+	orientation.getMatrix(rotation);
 	Matrix::Multiply(scale, rotation, model);
 	Matrix::SetTranslation(model, center.x, center.y, center.z);
 	Render::SetModelTransform(model);

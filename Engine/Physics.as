@@ -695,6 +695,7 @@ class PhysicsTerrain
 		hit_t = best;
 		return true;
 	}
+
 };
 
 float PhysDot(Vec3f a, Vec3f b)
@@ -986,6 +987,29 @@ class PhysicsRigidContact
 	Vec3f point;
 	Vec3f normal;
 	float depth = 0.0f;
+};
+
+// One persistent (for a substep) point constraint for the sequential-impulse
+// solver. body_b is null for contacts against the static world.
+class PhysicsRigidConstraint
+{
+	PhysicsRigidBody@ body_a;
+	PhysicsRigidBody@ body_b;
+	Vec3f point;
+	Vec3f normal;
+	Vec3f tangent_1;
+	Vec3f tangent_2;
+	Vec3f offset_a;
+	Vec3f offset_b;
+	float depth = 0.0f;
+	float normal_mass = 0.0f;
+	float tangent_mass_1 = 0.0f;
+	float tangent_mass_2 = 0.0f;
+	float normal_impulse = 0.0f;
+	float tangent_impulse_1 = 0.0f;
+	float tangent_impulse_2 = 0.0f;
+	float target_normal_velocity = 0.0f;
+	float friction = 0.0f;
 };
 
 // Exact segment-vs-AABB slab test. Shared by physics queries and gameplay
@@ -1399,6 +1423,10 @@ class PhysicsWorld
 	private PhysicsTerrain@[] terrains;
 	private PhysicsBody@[] bodies;
 	private PhysicsRigidBody@[] rigid_bodies;
+	// Solved contact impulses from the previous rigid substep. Reapplying
+	// matching contacts removes the need to rebuild the weight of a resting
+	// stack from zero on every substep.
+	private PhysicsRigidConstraint@[] rigid_constraint_cache;
 	private int next_id = 1;
 	private uint geometry_revision = 0;
 	private float[] hull_prefix_max_x;
@@ -1416,6 +1444,19 @@ class PhysicsWorld
 	private bool box_grid_valid = false;
 	private uint box_grid_revision = 0;
 	private int[] box_candidates;
+	private int[] hull_grid_start;
+	private int[] hull_grid_items;
+	private int[] hull_grid_stamp;
+	private int hull_grid_generation = 0;
+	private int hull_grid_nx = 0;
+	private int hull_grid_ny = 0;
+	private int hull_grid_nz = 0;
+	private Vec3f hull_grid_min;
+	private Vec3f hull_grid_max;
+	private float hull_grid_inv = 0.25f;
+	private bool hull_grid_valid = false;
+	private uint hull_grid_revision = 0;
+	private int[] hull_candidates;
 	Vec3f gravity = Vec3f(0.0f, -25.0f, 0.0f);
 
 	void Clear()
@@ -1425,6 +1466,7 @@ class PhysicsWorld
 		terrains.resize(0);
 		bodies.resize(0);
 		rigid_bodies.resize(0);
+		rigid_constraint_cache.resize(0);
 		next_id = 1;
 		geometry_revision++;
 	}
@@ -1566,38 +1608,114 @@ class PhysicsWorld
 	private void StepRigidBodies(float dt)
 	{
 		if (dt <= 0.0f) return;
-		// Several small substeps keep fast falls well inside the contact skin
-		// and make sequential impulses hold a resting box steady.
+		// Small substeps keep resting contacts and fast falls accurate. Each
+		// substep solves all rigid contacts together so support propagates
+		// through a stack before the bodies move.
 		const int substeps = 4;
 		float h = dt / float(substeps);
-		for (uint i = 0; i < rigid_bodies.size(); i++)
+		const int iterations = 8;
+		for (int s = 0; s < substeps; s++)
 		{
-			PhysicsRigidBody@ body = rigid_bodies[i];
-			if (body is null || !body.active || !body.dynamic) continue;
-			for (int s = 0; s < substeps; s++)
-				RigidBodySubstep(this, body, h);
-		}
-		// Sweep all pairs repeatedly. Repeating only one pair in place lets a
-		// lower contact lift its neighbour after that neighbour's contacts
-		// already ran, so support would take another tick to reach the top.
-		for (int iteration = 0; iteration < 12; iteration++)
-		{
-			bool contact_solved = false;
 			for (uint i = 0; i < rigid_bodies.size(); i++)
 			{
-				PhysicsRigidBody@ a = rigid_bodies[i];
-				if (a is null || !a.active || !a.dynamic) continue;
-				for (uint j = i + 1; j < rigid_bodies.size(); j++)
+				PhysicsRigidBody@ body = rigid_bodies[i];
+				if (body is null || !body.active || !body.dynamic) continue;
+				body.velocity += gravity * (body.gravity_scale * h);
+				body.velocity *= 1.0f / (1.0f + body.linear_drag * h);
+				body.angular_velocity *= 1.0f
+					/ (1.0f + body.angular_drag * h);
+				body.grounded = false;
+			}
+
+			PhysicsRigidConstraint@[] constraints =
+				RigidCollectConstraints(this);
+			// Gauss-Seidel propagates support most quickly when low contacts
+			// are solved first; creation order must not decide stack stability.
+			int[] order(constraints.size());
+			for (uint i = 0; i < order.size(); i++) order[i] = int(i);
+			for (uint i = 1; i < order.size(); i++)
+			{
+				int key = order[i];
+				int j = int(i) - 1;
+				while (j >= 0
+					&& constraints[order[j]].point.y
+						> constraints[key].point.y)
 				{
-					PhysicsRigidBody@ b = rigid_bodies[j];
-					if (b is null || !b.active || !b.dynamic
-						|| (a.layer & b.mask) == 0
-						|| (b.layer & a.mask) == 0) continue;
-					if (RigidSolveRigidPair(a, b))
-						contact_solved = true;
+					order[j + 1] = order[j];
+					j--;
+				}
+				order[j + 1] = key;
+			}
+			for (uint i = 0; i < constraints.size(); i++)
+				RigidPrepareConstraint(constraints[order[i]], h);
+			// Positional projection is only needed when a contact is already
+			// deep or a body can move far enough this substep to create one.
+			// Resting stacks should not pay for four broadphase contact
+			// collections per substep.
+			bool needs_separation = false;
+			for (uint i = 0; i < constraints.size(); i++)
+			{
+				if (constraints[i].depth > 0.01f)
+				{
+					needs_separation = true;
+					break;
 				}
 			}
-			if (!contact_solved) break;
+			if (!needs_separation)
+			{
+				for (uint i = 0; i < rigid_bodies.size(); i++)
+				{
+					PhysicsRigidBody@ body = rigid_bodies[i];
+					if (body is null || !body.active || !body.dynamic)
+						continue;
+					float travel = (body.velocity.Length()
+						+ body.angular_velocity.Length() * 0.9f) * h;
+					if (travel > 0.002f)
+					{
+						needs_separation = true;
+						break;
+					}
+				}
+			}
+			for (uint i = 0; i < constraints.size(); i++)
+				RigidWarmStartConstraint(constraints[order[i]],
+					rigid_constraint_cache);
+			for (int iteration = 0; iteration < iterations; iteration++)
+			{
+				bool changed = false;
+				for (uint i = 0; i < constraints.size(); i++)
+					if (RigidSolveConstraint(constraints[order[i]]))
+						changed = true;
+				// Warm-started resting stacks are already close to their
+				// solution after a substep or two.
+				if (!changed) break;
+			}
+			rigid_constraint_cache.resize(0);
+			for (uint i = 0; i < constraints.size(); i++)
+				rigid_constraint_cache.insertLast(constraints[order[i]]);
+
+			for (uint i = 0; i < rigid_bodies.size(); i++)
+			{
+				PhysicsRigidBody@ body = rigid_bodies[i];
+				if (body is null || !body.active || !body.dynamic) continue;
+				Vec3f omega = body.angular_velocity;
+				float omega_len = omega.Length();
+				if (omega_len > 0.000001f)
+				{
+					Vec3f axis = omega * (1.0f / omega_len);
+					Quaternion turn = QuatFromAngleAxis(omega_len * h, axis);
+					body.orientation =
+						RigidNormalizeQuat(turn.opMul(body.orientation));
+				}
+				body.position += body.velocity * h;
+			}
+			if (needs_separation) RigidSeparateDeepPenetrations(this);
+			for (uint i = 0; i < rigid_bodies.size(); i++)
+			{
+				PhysicsRigidBody@ body = rigid_bodies[i];
+				if (body is null || !body.active || !body.dynamic) continue;
+				RigidInteractBodies(this, body);
+			}
 		}
 	}
 
@@ -2021,6 +2139,201 @@ class PhysicsWorld
 		}
 	}
 
+	// Convex hulls use the same cached uniform grid as static boxes. Hull
+	// queries previously scanned every hull whose x interval reached the
+	// query, even when the rigid solver found no hull anywhere near it.
+	private void EnsureHullGrid()
+	{
+		if (hull_grid_valid && hull_grid_revision == geometry_revision)
+			return;
+		hull_grid_valid = true;
+		hull_grid_revision = geometry_revision;
+		hull_grid_start.resize(0);
+		hull_grid_items.resize(0);
+		hull_candidates.resize(0);
+		hull_grid_nx = 0;
+		hull_grid_ny = 0;
+		hull_grid_nz = 0;
+		if (hulls.size() == 0)
+		{
+			hull_grid_stamp.resize(0);
+			hull_grid_generation = 0;
+			return;
+		}
+
+		Vec3f lo = hulls[0].bounds.min;
+		Vec3f hi = hulls[0].bounds.max;
+		for (uint i = 1; i < hulls.size(); i++)
+		{
+			lo.x = Maths::Min(lo.x, hulls[i].bounds.min.x);
+			lo.y = Maths::Min(lo.y, hulls[i].bounds.min.y);
+			lo.z = Maths::Min(lo.z, hulls[i].bounds.min.z);
+			hi.x = Maths::Max(hi.x, hulls[i].bounds.max.x);
+			hi.y = Maths::Max(hi.y, hulls[i].bounds.max.y);
+			hi.z = Maths::Max(hi.z, hulls[i].bounds.max.z);
+		}
+		hull_grid_min = lo;
+		hull_grid_max = hi;
+		Vec3f ext = hi - lo;
+		float inv = 0.25f;
+		float max_ext = Maths::Max(ext.x, Maths::Max(ext.y, ext.z));
+		if (max_ext * inv > 512.0f) inv = 512.0f / max_ext;
+		int nx = 1, ny = 1, nz = 1;
+		while (true)
+		{
+			nx = int(ext.x * inv) + 1;
+			ny = int(ext.y * inv) + 1;
+			nz = int(ext.z * inv) + 1;
+			if (float(nx) * float(ny) * float(nz) <= 131072.0f)
+				break;
+			inv *= 0.8f;
+		}
+		hull_grid_inv = inv;
+		hull_grid_nx = nx;
+		hull_grid_ny = ny;
+		hull_grid_nz = nz;
+		int cells = nx * ny * nz;
+		int[] counts;
+		counts.resize(cells);
+		for (int c = 0; c < cells; c++) counts[c] = 0;
+
+		for (uint hi_index = 0; hi_index < hulls.size(); hi_index++)
+		{
+			AABB b = hulls[hi_index].bounds;
+			int x0 = int((b.min.x - lo.x) * inv);
+			int x1 = int((b.max.x - lo.x) * inv);
+			int y0 = int((b.min.y - lo.y) * inv);
+			int y1 = int((b.max.y - lo.y) * inv);
+			int z0 = int((b.min.z - lo.z) * inv);
+			int z1 = int((b.max.z - lo.z) * inv);
+			if (x0 < 0) x0 = 0;
+			if (y0 < 0) y0 = 0;
+			if (z0 < 0) z0 = 0;
+			if (x1 >= nx) x1 = nx - 1;
+			if (y1 >= ny) y1 = ny - 1;
+			if (z1 >= nz) z1 = nz - 1;
+			for (int z = z0; z <= z1; z++)
+				for (int y = y0; y <= y1; y++)
+					for (int x = x0; x <= x1; x++)
+						counts[(z * ny + y) * nx + x]++;
+		}
+
+		hull_grid_start.resize(cells + 1);
+		hull_grid_start[0] = 0;
+		for (int c = 0; c < cells; c++)
+			hull_grid_start[c + 1] = hull_grid_start[c] + counts[c];
+		hull_grid_items.resize(hull_grid_start[cells]);
+		int[] cursor;
+		cursor.resize(cells);
+		for (int c = 0; c < cells; c++) cursor[c] = hull_grid_start[c];
+		for (uint hi_index = 0; hi_index < hulls.size(); hi_index++)
+		{
+			AABB b = hulls[hi_index].bounds;
+			int x0 = int((b.min.x - lo.x) * inv);
+			int x1 = int((b.max.x - lo.x) * inv);
+			int y0 = int((b.min.y - lo.y) * inv);
+			int y1 = int((b.max.y - lo.y) * inv);
+			int z0 = int((b.min.z - lo.z) * inv);
+			int z1 = int((b.max.z - lo.z) * inv);
+			if (x0 < 0) x0 = 0;
+			if (y0 < 0) y0 = 0;
+			if (z0 < 0) z0 = 0;
+			if (x1 >= nx) x1 = nx - 1;
+			if (y1 >= ny) y1 = ny - 1;
+			if (z1 >= nz) z1 = nz - 1;
+			for (int z = z0; z <= z1; z++)
+				for (int y = y0; y <= y1; y++)
+					for (int x = x0; x <= x1; x++)
+					{
+						int c = (z * ny + y) * nx + x;
+						hull_grid_items[cursor[c]] = int(hi_index);
+						cursor[c]++;
+					}
+		}
+		hull_grid_stamp.resize(hulls.size());
+		for (uint i = 0; i < hulls.size(); i++) hull_grid_stamp[i] = 0;
+		hull_grid_generation = 0;
+	}
+
+	private void SortHullCandidates()
+	{
+		int n = int(hull_candidates.size());
+		for (int gap = n / 2; gap > 0; gap /= 2)
+		{
+			for (int i = gap; i < n; i++)
+			{
+				int value = hull_candidates[i];
+				int j = i;
+				while (j >= gap && hull_candidates[j - gap] > value)
+				{
+					hull_candidates[j] = hull_candidates[j - gap];
+					j -= gap;
+				}
+				hull_candidates[j] = value;
+			}
+		}
+	}
+
+	// Fills hull_candidates with hull indices whose AABB cells meet query,
+	// filtered by layer and sorted by original index to preserve query order.
+	private void GatherHulls(AABB query, u16 layer_mask)
+	{
+		hull_candidates.resize(0);
+		EnsureHullGrid();
+		if (hull_grid_nx <= 0) return;
+		if (query.max.x < hull_grid_min.x || query.min.x > hull_grid_max.x
+			|| query.max.y < hull_grid_min.y || query.min.y > hull_grid_max.y
+			|| query.max.z < hull_grid_min.z || query.min.z > hull_grid_max.z)
+			return;
+		float qminx = Maths::Max(query.min.x, hull_grid_min.x);
+		float qminy = Maths::Max(query.min.y, hull_grid_min.y);
+		float qminz = Maths::Max(query.min.z, hull_grid_min.z);
+		float qmaxx = Maths::Min(query.max.x, hull_grid_max.x);
+		float qmaxy = Maths::Min(query.max.y, hull_grid_max.y);
+		float qmaxz = Maths::Min(query.max.z, hull_grid_max.z);
+		int x0 = int((qminx - hull_grid_min.x) * hull_grid_inv);
+		int x1 = int((qmaxx - hull_grid_min.x) * hull_grid_inv);
+		int y0 = int((qminy - hull_grid_min.y) * hull_grid_inv);
+		int y1 = int((qmaxy - hull_grid_min.y) * hull_grid_inv);
+		int z0 = int((qminz - hull_grid_min.z) * hull_grid_inv);
+		int z1 = int((qmaxz - hull_grid_min.z) * hull_grid_inv);
+		if (x0 < 0) x0 = 0;
+		if (y0 < 0) y0 = 0;
+		if (z0 < 0) z0 = 0;
+		if (x1 >= hull_grid_nx) x1 = hull_grid_nx - 1;
+		if (y1 >= hull_grid_ny) y1 = hull_grid_ny - 1;
+		if (z1 >= hull_grid_nz) z1 = hull_grid_nz - 1;
+		hull_grid_generation++;
+		if (hull_grid_generation >= 1000000000)
+		{
+			for (uint i = 0; i < hull_grid_stamp.size(); i++)
+				hull_grid_stamp[i] = 0;
+			hull_grid_generation = 1;
+		}
+		int generation = hull_grid_generation;
+		for (int z = z0; z <= z1; z++)
+		{
+			for (int y = y0; y <= y1; y++)
+			{
+				for (int x = x0; x <= x1; x++)
+				{
+					int c = (z * hull_grid_ny + y) * hull_grid_nx + x;
+					for (int p = hull_grid_start[c];
+						p < hull_grid_start[c + 1]; p++)
+					{
+						int hi_index = hull_grid_items[p];
+						if (hull_grid_stamp[hi_index] == generation) continue;
+						hull_grid_stamp[hi_index] = generation;
+						if (!LayerMatchesHull(hulls[hi_index], layer_mask))
+							continue;
+						hull_candidates.insertLast(hi_index);
+					}
+				}
+			}
+		}
+		SortHullCandidates();
+	}
+
 	// Fills box_candidates with the boxes whose cells meet query, filtered by
 	// layer and sorted by their original index. The caller still performs the
 	// exact pre-existing overlap tests.
@@ -2304,6 +2617,38 @@ class PhysicsWorld
 			if (!LayerMatchesTerrain(entry, layer_mask)) continue;
 			if (TerrainOverlapsAABB(entry, bounds, 0.0005f))
 				results.insertLast(entry.id);
+		}
+		return results;
+	}
+
+	// Broadphase-only variants used by the rigid solver. Returning box/hull
+	// indices avoids a linear scan of every static collider for each rigid
+	// body, while keeping the same sorted candidate order as the existing
+	// narrowphase queries.
+	int[]@ QueryBoxIndices(AABB bounds, u16 layer_mask = PHYS_LAYER_ALL)
+	{
+		int[] results;
+		GatherBoxes(bounds, layer_mask);
+		for (uint c = 0; c < box_candidates.size(); c++)
+		{
+			PhysicsBox@ entry = boxes[box_candidates[c]];
+			if (entry.box.min.x > bounds.max.x) break;
+			if (BoundsOverlap(entry.box, bounds))
+				results.insertLast(box_candidates[c]);
+		}
+		return results;
+	}
+
+	int[]@ QueryHullIndices(AABB bounds, u16 layer_mask = PHYS_LAYER_ALL)
+	{
+		int[] results;
+		GatherHulls(bounds, layer_mask);
+		for (uint c = 0; c < hull_candidates.size(); c++)
+		{
+			int hi_index = hull_candidates[c];
+			PhysicsHull@ entry = hulls[hi_index];
+			if (BoundsOverlap(entry.bounds, bounds))
+				results.insertLast(hi_index);
 		}
 		return results;
 	}
@@ -3145,21 +3490,19 @@ PhysicsRigidContact@[] RigidCollectContacts(PhysicsWorld@ world,
 		hi.y = Maths::Max(hi.y, corners[i].y);
 		hi.z = Maths::Max(hi.z, corners[i].z);
 	}
-	AABB body_bounds(lo, hi);
+	const float contact_padding = 0.0005f;
+	AABB query_bounds(
+		Vec3f(lo.x - contact_padding, lo.y - contact_padding,
+			lo.z - contact_padding),
+		Vec3f(hi.x + contact_padding, hi.y + contact_padding,
+			hi.z + contact_padding));
 
 	// Static boxes use a full oriented-box SAT. Probe contacts alone miss a
 	// face resting on a face or an edge catch when no corner is inside.
-	for (uint b = 0; b < world.BoxCount(); b++)
+	int[]@ box_indices = world.QueryBoxIndices(query_bounds, body.mask);
+	for (uint b = 0; b < box_indices.size(); b++)
 	{
-		PhysicsBox@ box = world.GetBox(b);
-		if (box is null || (box.layer & body.mask) == 0) continue;
-		if (body_bounds.max.x < box.box.min.x - 0.0005f
-			|| body_bounds.min.x > box.box.max.x + 0.0005f
-			|| body_bounds.max.y < box.box.min.y - 0.0005f
-			|| body_bounds.min.y > box.box.max.y + 0.0005f
-			|| body_bounds.max.z < box.box.min.z - 0.0005f
-			|| body_bounds.min.z > box.box.max.z + 0.0005f)
-			continue;
+		PhysicsBox@ box = world.GetBox(uint(box_indices[b]));
 		Vec3f normal;
 		float depth;
 		if (RigidObbBoxOverlap(body, box.box, normal, depth))
@@ -3173,17 +3516,10 @@ PhysicsRigidContact@[] RigidCollectContacts(PhysicsWorld@ world,
 
 	// Convex hulls use their outward plane normals for both containment and
 	// the push depth, so the same corner contacts work on ramps and walls.
-	for (uint h = 0; h < world.HullCount(); h++)
+	int[]@ hull_indices = world.QueryHullIndices(query_bounds, body.mask);
+	for (uint h = 0; h < hull_indices.size(); h++)
 	{
-		PhysicsHull@ hull = world.GetHull(h);
-		if (hull is null || (hull.layer & body.mask) == 0) continue;
-		if (body_bounds.max.x < hull.bounds.min.x
-			|| body_bounds.min.x > hull.bounds.max.x
-			|| body_bounds.max.y < hull.bounds.min.y
-			|| body_bounds.min.y > hull.bounds.max.y
-			|| body_bounds.max.z < hull.bounds.min.z
-			|| body_bounds.min.z > hull.bounds.max.z)
-			continue;
+		PhysicsHull@ hull = world.GetHull(uint(hull_indices[h]));
 		for (uint c = 0; c < corners.size(); c++)
 		{
 			Vec3f normal;
@@ -3228,40 +3564,249 @@ PhysicsRigidContact@[] RigidCollectContacts(PhysicsWorld@ world,
 	return contacts;
 }
 
-void RigidSolveContact(PhysicsRigidBody@ body, PhysicsRigidContact@ contact)
+Vec3f RigidConstraintRelativeVelocity(PhysicsRigidConstraint@ constraint)
 {
-	Vec3f r = contact.point - body.position;
-	Vec3f vp = body.velocity + PhysCross(body.angular_velocity, r);
-	float vn = PhysDot(vp, contact.normal);
-	if (vn >= 0.0f) return;
+	PhysicsRigidBody@ a = constraint.body_a;
+	PhysicsRigidBody@ b = constraint.body_b;
+	Vec3f relative = a.velocity
+		+ PhysCross(a.angular_velocity, constraint.offset_a);
+	if (b !is null)
+	{
+		relative -= b.velocity
+			+ PhysCross(b.angular_velocity, constraint.offset_b);
+	}
+	return relative;
+}
 
-	Vec3f rn = PhysCross(r, contact.normal);
-	Vec3f angular = RigidInverseInertia(body, rn);
-	float denominator = body.inv_mass
-		+ PhysDot(PhysCross(angular, r), contact.normal);
-	if (denominator < 0.000001f) return;
+float RigidConstraintMass(PhysicsRigidBody@ a, PhysicsRigidBody@ b,
+	Vec3f ra, Vec3f rb, Vec3f direction)
+{
+	float k = a.inv_mass + PhysDot(PhysCross(
+		RigidInverseInertia(a, PhysCross(ra, direction)), ra), direction);
+	if (b !is null)
+		k += b.inv_mass + PhysDot(PhysCross(
+			RigidInverseInertia(b, PhysCross(rb, direction)), rb), direction);
+	return k > 0.000001f ? 1.0f / k : 0.0f;
+}
 
-	float restitution = vn < -1.0f ? body.restitution : 0.0f;
-	float normal_impulse = -(1.0f + restitution) * vn / denominator;
-	if (normal_impulse <= 0.0f) return;
-	RigidApplyImpulse(body, contact.normal * normal_impulse, r);
+void RigidConstraintTangents(Vec3f normal, Vec3f&out tangent_1,
+	Vec3f&out tangent_2)
+{
+	Vec3f reference = Vec3f(1.0f, 0.0f, 0.0f);
+	if (Maths::Abs(normal.x) > 0.57735f)
+		reference = Vec3f(0.0f, 1.0f, 0.0f);
+	tangent_1 = PhysCross(normal, reference);
+	float length = tangent_1.Length();
+	if (length > 0.000001f) tangent_1 *= 1.0f / length;
+	else tangent_1 = Vec3f(0.0f, 0.0f, 1.0f);
+	tangent_2 = PhysCross(normal, tangent_1);
+	length = tangent_2.Length();
+	if (length > 0.000001f) tangent_2 *= 1.0f / length;
+}
 
-	// Coulomb friction at the same contact point. This is what turns a
-	// sideways push on a grounded cube into tipping instead of pure sliding.
-	vp = body.velocity + PhysCross(body.angular_velocity, r);
-	Vec3f tangent = vp - contact.normal * PhysDot(vp, contact.normal);
-	float tangent_len = tangent.Length();
-	if (tangent_len < 0.00001f) return;
-	tangent *= 1.0f / tangent_len;
-	Vec3f rt = PhysCross(r, tangent);
-	Vec3f angular_t = RigidInverseInertia(body, rt);
-	float tangent_denominator = body.inv_mass
-		+ PhysDot(PhysCross(angular_t, r), tangent);
-	if (tangent_denominator < 0.000001f) return;
-	float jt = -PhysDot(vp, tangent) / tangent_denominator;
-	float max_friction = body.friction * normal_impulse;
-	jt = Maths::Max(-max_friction, Maths::Min(max_friction, jt));
-	RigidApplyImpulse(body, tangent * jt, r);
+PhysicsRigidConstraint@ RigidMakeConstraint(PhysicsRigidBody@ body_a,
+	PhysicsRigidBody@ body_b, PhysicsRigidContact@ contact)
+{
+	PhysicsRigidConstraint@ constraint = PhysicsRigidConstraint();
+	@constraint.body_a = body_a;
+	@constraint.body_b = body_b;
+	constraint.point = contact.point;
+	constraint.normal = contact.normal;
+	constraint.offset_a = contact.point - body_a.position;
+	if (body_b !is null) constraint.offset_b = contact.point - body_b.position;
+	constraint.depth = contact.depth;
+	return constraint;
+}
+
+void RigidPrepareConstraint(PhysicsRigidConstraint@ constraint, float h)
+{
+	PhysicsRigidBody@ a = constraint.body_a;
+	PhysicsRigidBody@ b = constraint.body_b;
+	Vec3f ra = constraint.offset_a;
+	Vec3f rb = constraint.offset_b;
+	Vec3f normal = constraint.normal;
+	RigidConstraintTangents(normal, constraint.tangent_1,
+		constraint.tangent_2);
+	constraint.normal_mass = RigidConstraintMass(a, b, ra, rb, normal);
+	constraint.tangent_mass_1 = RigidConstraintMass(a, b, ra, rb,
+		constraint.tangent_1);
+	constraint.tangent_mass_2 = RigidConstraintMass(a, b, ra, rb,
+		constraint.tangent_2);
+	constraint.normal_impulse = 0.0f;
+	constraint.tangent_impulse_1 = 0.0f;
+	constraint.tangent_impulse_2 = 0.0f;
+	constraint.friction = b is null ? a.friction
+		: Maths::Sqrt(a.friction * b.friction);
+
+	// Resolve overlap by projecting positions after the velocity solve. A
+	// velocity-level Baumgarte bias keeps feeding correction speed back into
+	// resting stacks, where it grows into a rocking motion.
+	float target = 0.0f;
+	float vn = PhysDot(RigidConstraintRelativeVelocity(constraint), normal);
+	float restitution = b is null ? a.restitution
+		: Maths::Max(a.restitution, b.restitution);
+	if (vn < -1.0f)
+		target = Maths::Max(target, -restitution * vn);
+	constraint.target_normal_velocity = Maths::Min(target, 8.0f);
+
+	if (normal.y > 0.55f)
+		a.grounded = true;
+	else if (normal.y < -0.55f && b !is null)
+		b.grounded = true;
+}
+
+void RigidApplyConstraintImpulse(PhysicsRigidConstraint@ constraint,
+	Vec3f impulse)
+{
+	PhysicsRigidBody@ a = constraint.body_a;
+	a.velocity += impulse * a.inv_mass;
+	a.angular_velocity += RigidInverseInertia(a,
+		PhysCross(constraint.offset_a, impulse));
+	PhysicsRigidBody@ b = constraint.body_b;
+	if (b !is null)
+	{
+		b.velocity -= impulse * b.inv_mass;
+		b.angular_velocity -= RigidInverseInertia(b,
+			PhysCross(constraint.offset_b, impulse));
+	}
+}
+
+// Reuse the accumulated impulse of the same contact from the preceding
+// substep. Matching by body handles and local point keeps different corners
+// distinct, including when two boxes have four simultaneous contacts.
+void RigidWarmStartConstraint(PhysicsRigidConstraint@ constraint,
+	PhysicsRigidConstraint@[] cache)
+{
+	for (uint i = 0; i < cache.size(); i++)
+	{
+		PhysicsRigidConstraint@ old = cache[i];
+		if (old.body_a !is constraint.body_a
+			|| old.body_b !is constraint.body_b)
+			continue;
+		Vec3f offset = old.point - constraint.point;
+		if (offset.x * offset.x + offset.y * offset.y
+			+ offset.z * offset.z > 0.0025f)
+			continue;
+		if (PhysDot(old.normal, constraint.normal) < 0.95f) continue;
+
+		constraint.normal_impulse = old.normal_impulse;
+		constraint.tangent_impulse_1 = old.tangent_impulse_1;
+		constraint.tangent_impulse_2 = old.tangent_impulse_2;
+		RigidApplyConstraintImpulse(constraint,
+			constraint.normal * constraint.normal_impulse
+				+ constraint.tangent_1 * constraint.tangent_impulse_1
+				+ constraint.tangent_2 * constraint.tangent_impulse_2);
+		return;
+	}
+}
+
+bool RigidSolveConstraint(PhysicsRigidConstraint@ constraint)
+{
+	if (constraint.normal_mass <= 0.0f) return false;
+	Vec3f normal = constraint.normal;
+	Vec3f relative = RigidConstraintRelativeVelocity(constraint);
+	float vn = PhysDot(relative, normal);
+	float normal_impulse = (constraint.target_normal_velocity - vn)
+		* constraint.normal_mass;
+	float old_normal = constraint.normal_impulse;
+	constraint.normal_impulse = Maths::Max(0.0f, old_normal + normal_impulse);
+	float normal_delta = constraint.normal_impulse - old_normal;
+	bool changed = Maths::Abs(normal_delta) > 0.00001f;
+	if (normal_delta != 0.0f)
+		RigidApplyConstraintImpulse(constraint, normal * normal_delta);
+	if (constraint.normal_impulse <= 0.0f) return changed;
+
+	// Accumulate both tangent impulses and clamp their combined magnitude.
+	// Clamping each axis independently makes the effective friction depend on
+	// the arbitrary choice of tangent basis.
+	relative = RigidConstraintRelativeVelocity(constraint);
+	float tangent_1_delta = -PhysDot(relative, constraint.tangent_1)
+		* constraint.tangent_mass_1;
+	float tangent_2_delta = -PhysDot(relative, constraint.tangent_2)
+		* constraint.tangent_mass_2;
+	float new_1 = constraint.tangent_impulse_1 + tangent_1_delta;
+	float new_2 = constraint.tangent_impulse_2 + tangent_2_delta;
+	float max_friction = constraint.friction * constraint.normal_impulse;
+	float magnitude = Maths::Sqrt(new_1 * new_1 + new_2 * new_2);
+	if (magnitude > max_friction && magnitude > 0.000001f)
+	{
+		float scale = max_friction / magnitude;
+		new_1 *= scale;
+		new_2 *= scale;
+	}
+	float apply_1 = new_1 - constraint.tangent_impulse_1;
+	float apply_2 = new_2 - constraint.tangent_impulse_2;
+	constraint.tangent_impulse_1 = new_1;
+	constraint.tangent_impulse_2 = new_2;
+	if (Maths::Abs(apply_1) > 0.00001f
+		|| Maths::Abs(apply_2) > 0.00001f)
+		changed = true;
+	if (apply_1 != 0.0f || apply_2 != 0.0f)
+		RigidApplyConstraintImpulse(constraint,
+			constraint.tangent_1 * apply_1
+				+ constraint.tangent_2 * apply_2);
+	return changed;
+}
+
+// Keep the velocity solve free of Baumgarte bounce, but do not let boxes
+// spawn or arrive deeply inside geometry. Shallow resting penetration is
+// handled by the warm-started contact solver; only a clear overlap is
+// projected out, without changing velocities. A few passes also settle a
+// correction into a neighbouring contact or the floor.
+void RigidSeparateDeepPenetrations(PhysicsWorld@ world)
+{
+	const float trigger = 0.01f;
+	const float leave = 0.001f;
+	for (int pass = 0; pass < 4; pass++)
+	{
+		bool changed = false;
+		for (uint i = 0; i < world.RigidBodyCount(); i++)
+		{
+			PhysicsRigidBody@ body = world.GetRigidBody(i);
+			if (body is null || !body.active || !body.dynamic) continue;
+			PhysicsRigidContact@[] contacts =
+				RigidCollectContacts(world, body);
+			float deepest = trigger;
+			Vec3f deepest_normal;
+			for (uint k = 0; k < contacts.size(); k++)
+			{
+				if (contacts[k].depth > deepest)
+				{
+					deepest = contacts[k].depth;
+					deepest_normal = contacts[k].normal;
+				}
+			}
+			if (deepest > trigger)
+			{
+				body.position += deepest_normal * (deepest - leave);
+				changed = true;
+			}
+		}
+		for (uint i = 0; i < world.RigidBodyCount(); i++)
+		{
+			PhysicsRigidBody@ a = world.GetRigidBody(i);
+			if (a is null || !a.active || !a.dynamic) continue;
+			for (uint j = i + 1; j < world.RigidBodyCount(); j++)
+			{
+				PhysicsRigidBody@ b = world.GetRigidBody(j);
+				if (b is null || !b.active || !b.dynamic
+					|| (a.layer & b.mask) == 0
+					|| (b.layer & a.mask) == 0) continue;
+				Vec3f normal;
+				float depth;
+				if (!RigidObbObbOverlap(a, b, normal, depth)
+					|| depth <= trigger)
+					continue;
+				float total_inverse = a.inv_mass + b.inv_mass;
+				if (total_inverse <= 0.0f) continue;
+				Vec3f correction = normal * (depth - leave);
+				a.position += correction * (a.inv_mass / total_inverse);
+				b.position -= correction * (b.inv_mass / total_inverse);
+				changed = true;
+			}
+		}
+		if (!changed) break;
+	}
 }
 
 void RigidInteractBodies(PhysicsWorld@ world, PhysicsRigidBody@ rigid)
@@ -3369,139 +3914,105 @@ bool RigidObbObbOverlap(PhysicsRigidBody@ a, PhysicsRigidBody@ b,
 	return true;
 }
 
-bool RigidSolveRigidPair(PhysicsRigidBody@ a, PhysicsRigidBody@ b)
+bool RigidPairHasPoint(PhysicsRigidContact@[] contacts, Vec3f point)
 {
-	Vec3f normal;
-	float depth;
-	if (!RigidObbObbOverlap(a, b, normal, depth)) return false;
-	if (depth < 0.00005f) return false;
-	Vec3f up(0.0f, 1.0f, 0.0f);
-	float upright_a = a.orientation.opMul(up).y;
-	float upright_b = b.orientation.opMul(up).y;
-	if (Maths::Abs(upright_a) > 0.995f && Maths::Abs(upright_b) > 0.995f
-		&& Maths::Abs(normal.y) > 0.55f)
-	{
-		// Upright boxes stack as one-way support: lift only the upper box and
-		// match its vertical velocity to the lower one while they are closing.
-		// Splitting the depth between both boxes pushes the bottom one through
-		// the floor.
-		PhysicsRigidBody@ top = normal.y > 0.0f ? a : b;
-		PhysicsRigidBody@ bottom = normal.y > 0.0f ? b : a;
-		top.position.y += depth;
-		float approach_speed = bottom.velocity.y - top.velocity.y;
-		if (approach_speed > 0.0f)
-			top.velocity.y = bottom.velocity.y;
-		// Carry tangential friction through the centre of the face as well.
-		// A corner friction impulse would rock a flush stack even though the
-		// normal reaction is handled centrally.
-		Vec3f relative = a.velocity - b.velocity;
-		Vec3f tangent = relative - normal * PhysDot(relative, normal);
-		float tangent_len = tangent.Length();
-		float inv_total = a.inv_mass + b.inv_mass;
-		if (approach_speed > 0.0f && tangent_len > 0.00001f
-			&& inv_total > 0.000001f && top.inv_mass > 0.000001f)
-		{
-			tangent *= 1.0f / tangent_len;
-			float jt = -tangent_len / inv_total;
-			float max_friction = Maths::Sqrt(a.friction * b.friction)
-				* approach_speed / top.inv_mass;
-			jt = Maths::Max(-max_friction, jt);
-			a.velocity += tangent * (jt * a.inv_mass);
-			b.velocity -= tangent * (jt * b.inv_mass);
-		}
-		top.grounded = true;
-		return true;
-	}
-	Vec3f[] ca = RigidBodyCorners(a);
-	Quaternion invb = b.orientation.Inverse();
-	Vec3f point;
-	bool found = false;
-	for (uint i = 0; i < ca.size(); i++)
-	{
-		Vec3f l = invb.opMul(ca[i] - b.position);
-		if (Maths::Abs(l.x) <= b.half_extents.x
-			&& Maths::Abs(l.y) <= b.half_extents.y
-			&& Maths::Abs(l.z) <= b.half_extents.z)
-		{
-			point = ca[i];
-			found = true;
-			break;
-		}
-	}
-	if (!found) point = (a.position + b.position) * 0.5f - normal * depth;
-	Vec3f ra = point - a.position;
-	Vec3f rb = point - b.position;
-	Vec3f vp = a.velocity + PhysCross(a.angular_velocity, ra)
-		- b.velocity - PhysCross(b.angular_velocity, rb);
-	float vn = PhysDot(vp, normal);
-	if (vn < 0.0f)
-	{
-		Vec3f rna = PhysCross(ra, normal);
-		Vec3f rnb = PhysCross(rb, normal);
-		float denom = a.inv_mass + b.inv_mass
-			+ PhysDot(PhysCross(RigidInverseInertia(a, rna), ra), normal)
-			+ PhysDot(PhysCross(RigidInverseInertia(b, rnb), rb), normal);
-		if (denom > 0.000001f)
-		{
-			float j = -(1.0f + 0.08f) * vn / denom;
-			a.velocity += normal * (j * a.inv_mass);
-			a.angular_velocity += RigidInverseInertia(a,
-				PhysCross(ra, normal * j));
-			b.velocity -= normal * (j * b.inv_mass);
-			b.angular_velocity -= RigidInverseInertia(b,
-				PhysCross(rb, normal * j));
-			a.grounded = true;
-			b.grounded = true;
-		}
-	}
-	float total = a.inv_mass + b.inv_mass;
-	if (total > 0.000001f)
-	{
-		a.position += normal * (depth * a.inv_mass / total);
-		b.position -= normal * (depth * b.inv_mass / total);
-	}
-	return true;
+	for (uint i = 0; i < contacts.size(); i++)
+		if ((contacts[i].point - point).Length() < 0.001f) return true;
+	return false;
 }
 
-void RigidBodySubstep(PhysicsWorld@ world, PhysicsRigidBody@ body, float h)
+PhysicsRigidContact@[] RigidCollectPairContacts(PhysicsRigidBody@ a,
+	PhysicsRigidBody@ b, Vec3f normal, float depth)
 {
-	body.velocity += world.gravity * (body.gravity_scale * h);
-	body.velocity *= 1.0f / (1.0f + body.linear_drag * h);
-	body.angular_velocity *= 1.0f / (1.0f + body.angular_drag * h);
-
-	Vec3f omega = body.angular_velocity;
-	float omega_len = omega.Length();
-	if (omega_len > 0.000001f)
+	PhysicsRigidContact@[] contacts;
+	Vec3f[] ca = RigidBodyCorners(a);
+	Vec3f[] cb = RigidBodyCorners(b);
+	Quaternion invb = b.orientation.Inverse();
+	for (uint i = 0; i < ca.size(); i++)
 	{
-		Vec3f axis = omega * (1.0f / omega_len);
-		Quaternion turn = QuatFromAngleAxis(omega_len * h, axis);
-		body.orientation = RigidNormalizeQuat(turn.opMul(body.orientation));
-	}
-	body.position += body.velocity * h;
-
-	PhysicsRigidContact@[] contacts = RigidCollectContacts(world, body);
-	for (int iteration = 0; iteration < 6; iteration++)
-		for (uint i = 0; i < contacts.size(); i++)
-			RigidSolveContact(body, contacts[i]);
-
-	body.grounded = false;
-	float deepest = 0.0f;
-	Vec3f up_normal(0.0f, 1.0f, 0.0f);
-	for (uint i = 0; i < contacts.size(); i++)
-	{
-		if (contacts[i].normal.y > 0.55f) body.grounded = true;
-		if (contacts[i].depth > deepest)
+		Vec3f local = invb.opMul(ca[i] - b.position);
+		if (Maths::Abs(local.x) <= b.half_extents.x + 0.0005f
+			&& Maths::Abs(local.y) <= b.half_extents.y + 0.0005f
+			&& Maths::Abs(local.z) <= b.half_extents.z + 0.0005f)
 		{
-			deepest = contacts[i].depth;
-			up_normal = contacts[i].normal;
+			if (RigidPairHasPoint(contacts, ca[i])) continue;
+			PhysicsRigidContact@ contact = PhysicsRigidContact();
+			contact.point = ca[i];
+			contact.normal = normal;
+			contact.depth = depth;
+			contacts.insertLast(contact);
 		}
 	}
-	// Remove accumulated penetration after the velocity pass. Split-impulse
-	// solvers normally use a pseudo velocity; translating the body directly is
-	// simpler and keeps both the position and all existing APIs in meters.
-	if (deepest > 0.0002f)
-		body.position += up_normal * (deepest - 0.0001f);
-	RigidInteractBodies(world, body);
+	Quaternion inva = a.orientation.Inverse();
+	for (uint i = 0; i < cb.size(); i++)
+	{
+		Vec3f local = inva.opMul(cb[i] - a.position);
+		if (Maths::Abs(local.x) <= a.half_extents.x + 0.0005f
+			&& Maths::Abs(local.y) <= a.half_extents.y + 0.0005f
+			&& Maths::Abs(local.z) <= a.half_extents.z + 0.0005f)
+		{
+			if (RigidPairHasPoint(contacts, cb[i])) continue;
+			PhysicsRigidContact@ contact = PhysicsRigidContact();
+			contact.point = cb[i];
+			contact.normal = normal;
+			contact.depth = depth;
+			contacts.insertLast(contact);
+		}
+	}
+	if (contacts.size() == 0)
+	{
+		// Edge-edge contact with no vertex inside either box: use the midpoint
+		// of the opposing support points instead of dropping the collision.
+		Vec3f pa = ca[0];
+		Vec3f pb = cb[0];
+		for (uint i = 1; i < ca.size(); i++)
+			if (PhysDot(ca[i], normal) < PhysDot(pa, normal))
+				pa = ca[i];
+		for (uint i = 1; i < cb.size(); i++)
+			if (PhysDot(cb[i], normal) > PhysDot(pb, normal))
+				pb = cb[i];
+		PhysicsRigidContact@ contact = PhysicsRigidContact();
+		contact.point = (pa + pb) * 0.5f;
+		contact.normal = normal;
+		contact.depth = depth;
+		contacts.insertLast(contact);
+	}
+	return contacts;
+}
+
+PhysicsRigidConstraint@[] RigidCollectConstraints(PhysicsWorld@ world)
+{
+	PhysicsRigidConstraint@[] constraints;
+	for (uint i = 0; i < world.RigidBodyCount(); i++)
+	{
+		PhysicsRigidBody@ body = world.GetRigidBody(i);
+		if (body is null || !body.active || !body.dynamic) continue;
+		PhysicsRigidContact@[] contacts = RigidCollectContacts(world, body);
+		for (uint k = 0; k < contacts.size(); k++)
+			constraints.insertLast(RigidMakeConstraint(body, null,
+				contacts[k]));
+	}
+	for (uint i = 0; i < world.RigidBodyCount(); i++)
+	{
+		PhysicsRigidBody@ a = world.GetRigidBody(i);
+		if (a is null || !a.active || !a.dynamic) continue;
+		for (uint j = i + 1; j < world.RigidBodyCount(); j++)
+		{
+			PhysicsRigidBody@ b = world.GetRigidBody(j);
+			if (b is null || !b.active || !b.dynamic
+				|| (a.layer & b.mask) == 0
+				|| (b.layer & a.mask) == 0) continue;
+			Vec3f normal;
+			float depth;
+			if (!RigidObbObbOverlap(a, b, normal, depth)) continue;
+			PhysicsRigidContact@[] contacts =
+				RigidCollectPairContacts(a, b, normal, depth);
+			for (uint k = 0; k < contacts.size(); k++)
+				constraints.insertLast(RigidMakeConstraint(a, b,
+					contacts[k]));
+		}
+	}
+	return constraints;
 }
 
 PhysicsWorld@ g_physics;
