@@ -96,7 +96,7 @@ class DemoGame : Game
 			SpawnLevelWorld(this, level);
 		}
 		SpawnTestCube(this, level);
-		SpawnRigidCube(this, level);
+		SpawnRigidCubes(this, level);
 		EnsurePlayerEntities();
 	}
 
@@ -269,6 +269,7 @@ class DemoGame : Game
 		EnsurePlayerEntities();
 		GetPhysics().Step(1.0f / float(getTicksASecond()));
 		entities.Tick();
+		TickRigidCubes(entities);
 		TickTestCubes(entities);
 		TickPlayerFiring(entities);
 		ResolveProjectileHits(entities);
