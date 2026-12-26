@@ -1424,10 +1424,11 @@ class PhysicsWorld
 		}
 
 		// Resolve dynamic-body overlap with a stable, world-aware projection.
-		// Moving the body on the positive side of the contact first lets a
-		// vertical stack keep its lowest body on the floor and propagate the
-		// correction upward. A few passes settle chains created by one
-		// correction.
+		// Vertical contacts move the positive-side body upward first, letting
+		// a stack keep its base on the floor and propagate corrections upward.
+		// Horizontal contacts instead push the slower body out of the way, so
+		// velocity transfers symmetrically from all four sides. A few passes
+		// settle chains created by one correction.
 		for (int pass = 0; pass < 8; pass++)
 		{
 			bool overlap_found = false;
@@ -1488,9 +1489,31 @@ class PhysicsWorld
 		else if (axis == 1) shift = Vec3f(0.0f, overlap, 0.0f);
 		else shift = Vec3f(0.0f, 0.0f, overlap);
 
+		float uv;
+		float lv;
+		if (axis == 0) { uv = upper.velocity.x; lv = lower.velocity.x; }
+		else if (axis == 1) { uv = upper.velocity.y; lv = lower.velocity.y; }
+		else { uv = upper.velocity.z; lv = lower.velocity.z; }
+
+		// The body moving faster along this axis carries the momentum; try to
+		// move the other one out of its way first. This makes pushing work from
+		// either side.
+		float upper_speed = Maths::Abs(uv);
+		float lower_speed = Maths::Abs(lv);
+		// Keep the original positive-side-first rule vertically so stacks stay
+		// stable; only horizontal contacts use the velocity comparison.
+		bool prefer_lower = axis != 1
+			&& upper_speed > lower_speed + 0.0001f;
+
 		bool moved_upper = false;
 		bool moved_lower = false;
-		if (!OverlapsWorld(upper.position + shift, upper.half_extents,
+		if (prefer_lower && !OverlapsWorld(lower.position - shift,
+			lower.half_extents, lower.mask))
+		{
+			lower.position -= shift;
+			moved_lower = true;
+		}
+		else if (!OverlapsWorld(upper.position + shift, upper.half_extents,
 			upper.mask))
 		{
 			upper.position += shift;
@@ -1510,11 +1533,6 @@ class PhysicsWorld
 			moved_lower = true;
 		}
 
-		float uv;
-		float lv;
-		if (axis == 0) { uv = upper.velocity.x; lv = lower.velocity.x; }
-		else if (axis == 1) { uv = upper.velocity.y; lv = lower.velocity.y; }
-		else { uv = upper.velocity.z; lv = lower.velocity.z; }
 		if (uv < lv)
 		{
 			// Remove only the approaching component. If one body was held by

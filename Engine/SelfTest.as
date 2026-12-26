@@ -464,6 +464,39 @@ void RunEngineSelfTests()
 	}
 	t.Check(stack_ok, "eight dynamic bodies settle in a vertical stack");
 
+	// A moving body must transfer motion to the body in front of it regardless
+	// of which side it approaches from. The positive-side-first projection is
+	// fine for a vertical stack, but horizontally it must not push the mover
+	// back just because the mover happens to be on the +X/+Z side.
+	Vec3f[] push_dirs = {
+		Vec3f(1.0f, 0.0f, 0.0f), Vec3f(-1.0f, 0.0f, 0.0f),
+		Vec3f(0.0f, 0.0f, 1.0f), Vec3f(0.0f, 0.0f, -1.0f)
+	};
+	bool push_ok = true;
+	for (uint side = 0; side < push_dirs.size(); side++)
+	{
+		PhysicsWorld push_world;
+		push_world.AddBox(AABB(Vec3f(-20.0f, -1.0f, -20.0f),
+			Vec3f(20.0f, 0.0f, 20.0f)), PHYS_LAYER_WORLD);
+		Vec3f dir = push_dirs[side];
+		Vec3f victim_start(0.0f, 0.55f, 0.0f);
+		PhysicsBody@ pusher = push_world.AddBody(victim_start - dir,
+			Vec3f(0.5f, 0.5f, 0.5f), PHYS_LAYER_ACTOR,
+			PHYS_LAYER_WORLD | PHYS_LAYER_ACTOR);
+		PhysicsBody@ victim = push_world.AddBody(victim_start,
+			Vec3f(0.5f, 0.5f, 0.5f), PHYS_LAYER_ACTOR,
+			PHYS_LAYER_WORLD | PHYS_LAYER_ACTOR);
+		pusher.velocity = dir * 6.0f;
+		for (int tick = 0; tick < 20; tick++)
+			push_world.Step(1.0f / 30.0f);
+		Vec3f delta = victim.position - victim_start;
+		float moved = delta.x * dir.x + delta.z * dir.z;
+		if (moved < 0.5f
+			|| Maths::Abs(victim.position.y - 0.5f) > 0.05f)
+			push_ok = false;
+	}
+	t.Check(push_ok, "dynamic body pushes another body from every side");
+
 	InputState input;
 	input.yaw = 33.5f;
 	input.pitch = -12.25f;
