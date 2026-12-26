@@ -3957,40 +3957,63 @@ void RigidInteractBodies(PhysicsWorld@ world, PhysicsRigidBody@ rigid)
 		if (!RigidObbBoxOverlap(rigid, other.GetBounds(), normal, depth))
 			continue;
 		if (depth < 0.0001f) continue;
+		float share = rigid.inv_mass / (rigid.inv_mass + 1.0f);
+		Vec3f other_shift = normal * (depth * (1.0f - share));
+		// If the AABB is backed by static geometry, it is effectively a fixed
+		// support for this contact. Splitting the correction would push it
+		// into the floor on every substep and ratchet it through the ground.
+		bool other_blocked = world.OverlapsWorld(other.position - other_shift,
+			other.half_extents, other.mask);
 		// Both bodies are unit mass. Treat the AABB body as a non-rotating
-		// rigid body, so momentum and angular impulse transfer both ways.
+		// rigid body, so momentum and angular impulse transfer both ways
+		// unless its support against the static world makes it immovable.
 		Vec3f r = rigid.position - normal
 			* (rigid.half_extents.x * 0.65f) - rigid.position;
 		Vec3f vp = rigid.velocity + PhysCross(rigid.angular_velocity, r);
-		float vn = PhysDot(vp - other.velocity, normal);
+		Vec3f relative_velocity = other_blocked ? vp : vp - other.velocity;
+		float vn = PhysDot(relative_velocity, normal);
 		if (vn < 0.0f)
 		{
 			Vec3f rn = PhysCross(r, normal);
 			Vec3f angular = RigidInverseInertia(rigid, rn);
-			float denominator = rigid.inv_mass + 1.0f
+			float denominator = rigid.inv_mass
+				+ (other_blocked ? 0.0f : 1.0f)
 				+ PhysDot(PhysCross(angular, r), normal);
-			float j = -(1.0f + 0.08f) * vn / denominator;
+			float restitution = vn < -1.0f ? 0.08f : 0.0f;
+			float j = -(1.0f + restitution) * vn / denominator;
 			RigidApplyImpulse(rigid, normal * j, r);
-			other.velocity -= normal * j;
+			if (!other_blocked) other.velocity -= normal * j;
 			Vec3f vp2 = rigid.velocity
 				+ PhysCross(rigid.angular_velocity, r);
-			Vec3f tangent = vp2 - other.velocity
-				- normal * PhysDot(vp2 - other.velocity, normal);
+			Vec3f relative2 = other_blocked ? vp2 : vp2 - other.velocity;
+			Vec3f tangent = relative2
+				- normal * PhysDot(relative2, normal);
 			float tl = tangent.Length();
 			if (tl > 0.00001f)
 			{
 				tangent *= 1.0f / tl;
-				float jt = -PhysDot(vp2 - other.velocity, tangent)
-					/ denominator;
+				float jt = -PhysDot(relative2, tangent) / denominator;
 				float limit = 0.55f * j;
 				jt = Maths::Max(-limit, Maths::Min(limit, jt));
 				RigidApplyImpulse(rigid, tangent * jt, r);
-				other.velocity -= tangent * jt;
+				if (!other_blocked) other.velocity -= tangent * jt;
 			}
 		}
-		float share = rigid.inv_mass / (rigid.inv_mass + 1.0f);
-		rigid.position += normal * (depth * share);
-		other.position -= normal * (depth * (1.0f - share));
+		if (other_blocked)
+		{
+			// Step floors the AABB position but not its downward velocity. The
+			// rigid contact above is against the fixed support, so discard that
+			// velocity here as well or gravity would accumulate it every tick.
+			float other_normal_speed = PhysDot(other.velocity, normal);
+			if (other_normal_speed < 0.0f)
+				other.velocity -= normal * other_normal_speed;
+			rigid.position += normal * depth;
+		}
+		else
+		{
+			rigid.position += other_shift;
+			other.position -= other_shift;
+		}
 		rigid.grounded = rigid.grounded || normal.y > 0.55f;
 	}
 }
@@ -4048,11 +4071,90 @@ bool RigidObbObbOverlap(PhysicsRigidBody@ a, PhysicsRigidBody@ b,
 	return true;
 }
 
-bool RigidPairHasPoint(PhysicsRigidContact@[] contacts, Vec3f point)
+bool RigidPairHasPoint(PhysicsRigidContact@[] contacts, Vec3f point,
+	Vec3f normal)
 {
 	for (uint i = 0; i < contacts.size(); i++)
-		if ((contacts[i].point - point).Length() < 0.001f) return true;
+	{
+		Vec3f delta = contacts[i].point - point;
+		delta -= normal * PhysDot(delta, normal);
+		if (delta.Length() < 0.001f) return true;
+	}
 	return false;
+}
+
+// Clipping both boxes can leave points in the middle of an already supported
+// face edge. They are not support extremes and would over-count that edge in
+// the sequential impulse solve, so keep only the contact-polygon corners.
+PhysicsRigidContact@[] RigidPrunePairContacts(
+	PhysicsRigidContact@[] contacts, Vec3f normal)
+{
+	if (contacts.size() <= 4) return contacts;
+	Vec3f up = Maths::Abs(normal.y) < 0.8f
+		? Vec3f(0.0f, 1.0f, 0.0f) : Vec3f(1.0f, 0.0f, 0.0f);
+	Vec3f u = PhysCross(normal, up);
+	u *= 1.0f / u.Length();
+	Vec3f v = PhysCross(normal, u);
+	uint n = contacts.size();
+	float[] px(n);
+	float[] py(n);
+	int[] order(n);
+	for (uint i = 0; i < n; i++)
+	{
+		px[i] = PhysDot(contacts[i].point, u);
+		py[i] = PhysDot(contacts[i].point, v);
+		order[i] = int(i);
+	}
+	for (int i = 1; i < int(n); i++)
+	{
+		int value = order[i];
+		int j = i - 1;
+		while (j >= 0 && (px[order[j]] > px[value]
+			|| (px[order[j]] == px[value] && py[order[j]] > py[value])))
+		{
+			order[j + 1] = order[j];
+			j--;
+		}
+		order[j + 1] = value;
+	}
+	int[] hull(2 * n + 1);
+	int h = 0;
+	for (uint i = 0; i < n; i++)
+	{
+		int id = order[i];
+		while (h >= 2)
+		{
+			int a = hull[h - 2];
+			int b = hull[h - 1];
+			if ((px[b] - px[a]) * (py[id] - py[a])
+				- (py[b] - py[a]) * (px[id] - px[a]) > 1.0e-5f)
+				break;
+			h--;
+		}
+		hull[h++] = id;
+	}
+	int lower = h;
+	for (int i = int(n) - 2; i >= 0; i--)
+	{
+		int id = order[i];
+		while (h >= lower + 1)
+		{
+			int a = hull[h - 2];
+			int b = hull[h - 1];
+			if ((px[b] - px[a]) * (py[id] - py[a])
+				- (py[b] - py[a]) * (px[id] - px[a]) > 1.0e-5f)
+				break;
+			h--;
+		}
+		hull[h++] = id;
+	}
+	if (h > 1) h--;
+	bool[] keep(n);
+	for (int i = 0; i < h; i++) keep[hull[i]] = true;
+	PhysicsRigidContact@[] reduced;
+	for (uint i = 0; i < n; i++)
+		if (keep[i]) reduced.insertLast(contacts[i]);
+	return reduced;
 }
 
 PhysicsRigidContact@[] RigidCollectPairContacts(PhysicsRigidBody@ a,
@@ -4069,7 +4171,7 @@ PhysicsRigidContact@[] RigidCollectPairContacts(PhysicsRigidBody@ a,
 			&& Maths::Abs(local.y) <= b.half_extents.y + 0.0005f
 			&& Maths::Abs(local.z) <= b.half_extents.z + 0.0005f)
 		{
-			if (RigidPairHasPoint(contacts, ca[i])) continue;
+			if (RigidPairHasPoint(contacts, ca[i], normal)) continue;
 			PhysicsRigidContact@ contact = PhysicsRigidContact();
 			contact.point = ca[i];
 			contact.normal = normal;
@@ -4085,12 +4187,66 @@ PhysicsRigidContact@[] RigidCollectPairContacts(PhysicsRigidBody@ a,
 			&& Maths::Abs(local.y) <= a.half_extents.y + 0.0005f
 			&& Maths::Abs(local.z) <= a.half_extents.z + 0.0005f)
 		{
-			if (RigidPairHasPoint(contacts, cb[i])) continue;
+			if (RigidPairHasPoint(contacts, cb[i], normal)) continue;
 			PhysicsRigidContact@ contact = PhysicsRigidContact();
 			contact.point = cb[i];
 			contact.normal = normal;
 			contact.depth = depth;
 			contacts.insertLast(contact);
+		}
+	}
+	// A resting face can be held by a neighbouring box whose corners all lie
+	// outside it once the upper box is slightly offset or turned. Clipping the
+	// crossing edge intervals supplies those boundary support points, exactly
+	// as the static OBB-vs-box path does for a table edge.
+	for (int i = 0; i < 8; i++)
+	{
+		for (int bit = 0; bit < 3; bit++)
+		{
+			if ((i & (1 << bit)) != 0) continue;
+			int j = i | (1 << bit);
+			Vec3f clipped_0;
+			Vec3f clipped_1;
+			if (RigidClipSegmentToOrientedBox(ca[i], ca[j], b.position,
+				invb, b.half_extents, clipped_0, clipped_1))
+			{
+				if (!RigidPairHasPoint(contacts, clipped_0, normal))
+				{
+					PhysicsRigidContact@ contact = PhysicsRigidContact();
+					contact.point = clipped_0;
+					contact.normal = normal;
+					contact.depth = depth;
+					contacts.insertLast(contact);
+				}
+				if (!RigidPairHasPoint(contacts, clipped_1, normal))
+				{
+					PhysicsRigidContact@ contact = PhysicsRigidContact();
+					contact.point = clipped_1;
+					contact.normal = normal;
+					contact.depth = depth;
+					contacts.insertLast(contact);
+				}
+			}
+			if (RigidClipSegmentToOrientedBox(cb[i], cb[j], a.position,
+				inva, a.half_extents, clipped_0, clipped_1))
+			{
+				if (!RigidPairHasPoint(contacts, clipped_0, normal))
+				{
+					PhysicsRigidContact@ contact = PhysicsRigidContact();
+					contact.point = clipped_0;
+					contact.normal = normal;
+					contact.depth = depth;
+					contacts.insertLast(contact);
+				}
+				if (!RigidPairHasPoint(contacts, clipped_1, normal))
+				{
+					PhysicsRigidContact@ contact = PhysicsRigidContact();
+					contact.point = clipped_1;
+					contact.normal = normal;
+					contact.depth = depth;
+					contacts.insertLast(contact);
+				}
+			}
 		}
 	}
 	if (contacts.size() == 0)
@@ -4111,6 +4267,7 @@ PhysicsRigidContact@[] RigidCollectPairContacts(PhysicsRigidBody@ a,
 		contact.depth = depth;
 		contacts.insertLast(contact);
 	}
+	contacts = RigidPrunePairContacts(contacts, normal);
 	return contacts;
 }
 

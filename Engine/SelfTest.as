@@ -1832,4 +1832,59 @@ void RunRigidBodySelfTests(SelfTestRunner@ t)
 	t.Check(hanging_spin > 0.5f && hanging_up.y < 0.9f
 		&& hanging_cube.position.y < 2.35f,
 		"an overhanging rigid cube tips off another rigid cube");
+
+	// Regression: slightly turned and offset boxes must settle on one another,
+	// not rock on corner impulses until they walk off the lower cube.
+	PhysicsWorld resting_pair_world;
+	resting_pair_world.AddBox(AABB(Vec3f(-8.0f, 0.0f, -8.0f),
+		Vec3f(8.0f, 1.0f, 8.0f)), PHYS_LAYER_WORLD);
+	PhysicsRigidBody@ resting_base = resting_pair_world.AddRigidBody(
+		Vec3f(0.0f, 1.5f, 0.0f), Vec3f(0.5f, 0.5f, 0.5f),
+		Quaternion(0.0f, 0.0f, 0.0f, 1.0f), 1.0f,
+		PHYS_LAYER_ACTOR, rigid_layers);
+	for (int i = 0; i < 30; i++)
+		resting_pair_world.Step(1.0f / 30.0f);
+	Quaternion resting_turn = QuatFromAngleAxis(0.22f,
+		Vec3f(0.0f, 1.0f, 0.0f))
+		* QuatFromAngleAxis(0.10f, Vec3f(1.0f, 0.0f, 0.0f));
+	PhysicsRigidBody@ resting_top = resting_pair_world.AddRigidBody(
+		Vec3f(0.22f, 2.7f, 0.0f), Vec3f(0.5f, 0.5f, 0.5f),
+		resting_turn, 1.0f, PHYS_LAYER_ACTOR, rigid_layers);
+	for (int i = 0; i < 180; i++)
+		resting_pair_world.Step(1.0f / 30.0f);
+	t.Check(Maths::Abs(resting_base.position.y - 1.5f) < 0.05f
+		&& resting_base.velocity.Length() < 0.15f
+		&& resting_top.position.y > 2.41f
+		&& resting_top.position.y < 2.59f
+		&& resting_top.velocity.Length() < 0.15f
+		&& resting_top.angular_velocity.Length() < 0.2f,
+		"a slightly turned rigid cube settles on the rigid cube below");
+
+	// Regression: a supported dynamic AABB body must not be pushed into the
+	// floor a fraction of a depth on every rigid substep.
+	PhysicsWorld supported_aabb_world;
+	supported_aabb_world.AddBox(AABB(Vec3f(-8.0f, 0.0f, -8.0f),
+		Vec3f(8.0f, 1.0f, 8.0f)), PHYS_LAYER_WORLD);
+	PhysicsBody@ supporting_aabb = supported_aabb_world.AddBody(
+		Vec3f(0.0f, 1.5f, 0.0f), Vec3f(0.5f, 0.5f, 0.5f),
+		PHYS_LAYER_ACTOR, rigid_layers);
+	for (int i = 0; i < 30; i++)
+		supported_aabb_world.Step(1.0f / 30.0f);
+	PhysicsRigidBody@ above_aabb = supported_aabb_world.AddRigidBody(
+		Vec3f(0.10f, 2.7f, 0.0f), Vec3f(0.5f, 0.5f, 0.5f),
+		Quaternion(0.0f, 0.0f, 0.0f, 1.0f), 1.0f,
+		PHYS_LAYER_ACTOR, rigid_layers);
+	float lowest_aabb_y = supporting_aabb.position.y;
+	for (int i = 0; i < 180; i++)
+	{
+		supported_aabb_world.Step(1.0f / 30.0f);
+		lowest_aabb_y = Maths::Min(lowest_aabb_y,
+			supporting_aabb.position.y);
+	}
+	t.Check(lowest_aabb_y > 1.48f
+		&& Maths::Abs(supporting_aabb.position.y - 1.5f) < 0.03f
+		&& supporting_aabb.velocity.Length() < 0.15f
+		&& Maths::Abs(above_aabb.position.y - 2.5f) < 0.05f
+		&& above_aabb.velocity.Length() < 0.15f,
+		"a rigid cube rests on a dynamic AABB without sinking it into the floor");
 }
