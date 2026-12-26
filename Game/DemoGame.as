@@ -19,6 +19,10 @@
 #include "Combat.as"
 #include "DemoHUD.as"
 
+const float THIRD_PERSON_CAMERA_DISTANCE = 3.4f;
+const float THIRD_PERSON_CAMERA_SHOULDER = 0.65f;
+const float THIRD_PERSON_CAMERA_MARGIN = 0.20f;
+
 class DemoGame : Game
 {
 	float mouse_sensitivity = 1.0f;
@@ -143,8 +147,32 @@ class DemoGame : Game
 			SetShowCollision(!IsShowingCollision());
 
 		input_controller.sensitivity = mouse_sensitivity;
+		bool was_noclip = input_controller.noclip;
 		input_controller.Update(local_input);
+		if (was_noclip && !input_controller.noclip && LocalPlayerOverlapsWorld())
+		{
+			// Never switch collision back on while the player is inside geometry.
+			input_controller.noclip = true;
+			local_input.Set(InputBit::noclip, true);
+		}
 		has_local_input = true;
+	}
+
+	bool LocalPlayerOverlapsWorld()
+	{
+		if (!isClient()) return false;
+		CPlayer@ local = getLocalPlayer();
+		if (local is null) return false;
+		u16 netid = GetNetwork().GetLocalNetid();
+		if (netid == GE_NULL_ID) return false;
+		PlayerEntity@ player = cast<PlayerEntity>(
+			entities.GetPlayerEntity(netid));
+		if (player is null) return false;
+		Vec3f center = player.GetPosition()
+			+ Vec3f(0.0f, PLAYER_HITBOX_CENTER_OFFSET, 0.0f);
+		Vec3f half(PLAYER_HITBOX_HALF_WIDTH, PLAYER_HITBOX_HALF_HEIGHT,
+			PLAYER_HITBOX_HALF_WIDTH);
+		return GetPhysics().OverlapsWorld(center, half, PHYS_LAYER_WORLD);
 	}
 
 	// Remote client: run the local player immediately with this tick's input.
@@ -257,6 +285,7 @@ class DemoGame : Game
 		PlayerEntity@ player = cast<PlayerEntity>(entity);
 		if (player is null) return;
 
+		player.local_third_person = input_controller.third_person;
 		float dt = 1.0f / float(getTicksASecond());
 		if (!cam_state_ready)
 			player.ResetViewEffects();
@@ -317,8 +346,30 @@ class DemoGame : Game
 		Vec3f right = ViewRight(orientation);
 
 		Vec3f cam_pos = cam_from_pos.Lerp(cam_to_pos, alpha);
-		camera.position = cam_pos
+		Vec3f pivot = cam_pos
 			+ Vec3f(0.0f, PLAYER_EYE_HEIGHT + bob.y, 0.0f) + right * bob.x;
+		camera.position = pivot;
+		if (input_controller.third_person)
+		{
+			Vec3f forward = ViewForward(orientation);
+			Vec3f desired = ViewThirdPersonCameraPosition(pivot, forward, right,
+				THIRD_PERSON_CAMERA_DISTANCE, THIRD_PERSON_CAMERA_SHOULDER);
+			camera.position = desired;
+			if (!input_controller.noclip)
+			{
+				PhysicsHit@ hit = GetPhysics().Raycast(pivot, desired,
+					PHYS_LAYER_WORLD);
+				if (hit.hit)
+				{
+					float boom_length = (desired - pivot).Length();
+					float safe_distance = Maths::Max(0.0f,
+						hit.distance - THIRD_PERSON_CAMERA_MARGIN);
+					if (boom_length > 0.0001f)
+						camera.position = pivot + (desired - pivot)
+							* (safe_distance / boom_length);
+				}
+			}
+		}
 		camera.angle = orientation;
 	}
 
@@ -374,7 +425,8 @@ class DemoGame : Game
 		Render::SetTransformScreenspace();
 
 		DrawDemoHUD(this, local_input_seq, prediction.last_acked,
-			prediction.Size());
+			prediction.Size(), input_controller.third_person,
+			input_controller.noclip);
 	}
 
 	void EnsureMapMesh()

@@ -62,7 +62,9 @@ namespace InputBit
 		sprint  = 32,
 		fire1   = 64,
 		fire2   = 128,
-		interact = 256
+		interact = 256,
+		noclip  = 512,
+		descend = 1024
 	}
 }
 

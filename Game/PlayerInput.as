@@ -12,6 +12,8 @@ class PlayerInputController
 	float pitch = 0.0f;
 	float target_yaw = 0.0f;
 	float target_pitch = 0.0f;
+	bool third_person = false;
+	bool noclip = false;
 
 	Vec2f last_mouse;
 	bool mouse_centered = false;
@@ -40,8 +42,15 @@ class PlayerInputController
 			// Stop sending held keys/buttons while a menu or another window has
 			// the focus, otherwise the player keeps walking behind the menu.
 			input.Clear();
+			// A view/movement mode is a persistent player choice, not a held key.
+			input.Set(InputBit::noclip, noclip);
 			return;
 		}
+
+		if (controls.isKeyJustPressed(KEY_KEY_V))
+			third_person = !third_person;
+		if (controls.isKeyJustPressed(KEY_KEY_N))
+			noclip = !noclip;
 
 		Vec2f center(getScreenWidth() * 0.5f, getScreenHeight() * 0.5f);
 		Vec2f mouse = controls.getMouseScreenPos();
@@ -90,5 +99,8 @@ class PlayerInputController
 		input.Set(InputBit::fire1,   controls.mousePressed1);
 		input.Set(InputBit::fire2,   controls.mousePressed2);
 		input.Set(InputBit::interact, controls.isKeyPressed(KEY_KEY_E));
+		input.Set(InputBit::noclip, noclip);
+		input.Set(InputBit::descend,
+			controls.isKeyPressed(KEY_LCONTROL) || controls.isKeyPressed(KEY_RCONTROL));
 	}
 }

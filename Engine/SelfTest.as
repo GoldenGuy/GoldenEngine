@@ -470,6 +470,8 @@ void RunEngineSelfTests()
 	input.Set(InputBit::forward, true);
 	input.Set(InputBit::fire1, true);
 	input.Set(InputBit::interact, true);
+	input.Set(InputBit::noclip, true);
+	input.Set(InputBit::descend, true);
 	CBitStream stream;
 	input.Write(stream);
 	stream.ResetBitIndex();
@@ -480,6 +482,8 @@ void RunEngineSelfTests()
 		&& decoded.Has(InputBit::forward)
 		&& decoded.Has(InputBit::fire1)
 		&& decoded.Has(InputBit::interact)
+		&& decoded.Has(InputBit::noclip)
+		&& decoded.Has(InputBit::descend)
 		&& !decoded.Has(InputBit::back), "input state round-trip");
 
 	// Displaced terrain: a thin indexed triangle mesh. Space beneath it is
@@ -809,6 +813,28 @@ void RunViewMathSelfTests(SelfTestRunner@ t)
 	Vec3f tilted_right = ViewRight(tilted);
 	t.Check(tilted_right.y > 0.1f && Maths::Abs(tilted_right.z) > 0.8f,
 		"rolled view keeps its lateral axis lateral at 90 degrees");
+
+	Vec3f fly_forward = ViewRelativeMoveDirection(30.0f, 40.0f, 1.0f, 0.0f, 0.0f);
+	t.Check(SelfTestVecClose(fly_forward, ViewDirection(30.0f, 40.0f)),
+		"free-fly forward follows the complete view direction");
+	t.Check(SelfTestVecClose(ViewRelativeMoveDirection(30.0f, 40.0f,
+		0.0f, 0.0f, 1.0f), Vec3f(0.0f, 1.0f, 0.0f)),
+		"free-fly vertical input is world up");
+	Vec3f fly_diagonal = ViewRelativeMoveDirection(90.0f, 20.0f,
+		1.0f, 1.0f, 1.0f);
+	t.Check(Maths::Abs(fly_diagonal.Length() - 1.0f) < 0.001f,
+		"free-fly movement normalizes combined input");
+
+	t.Check(SelfTestVecClose(
+		ViewThirdPersonCameraPosition(Vec3f(1.0f, 2.0f, 3.0f),
+			Vec3f(0.0f, 0.0f, 1.0f), Vec3f(1.0f, 0.0f, 0.0f), 3.0f, 0.5f),
+		Vec3f(1.5f, 2.0f, 0.0f)),
+		"third-person boom ends behind the pivot with a shoulder offset");
+	t.Check(SelfTestVecClose(
+		ViewThirdPersonCameraPosition(Vec3f(0.0f, 0.0f, 0.0f),
+			Vec3f(0.0f, -1.0f, 0.0f), Vec3f(1.0f, 0.0f, 0.0f), 3.0f, 0.0f),
+		Vec3f(0.0f, 3.0f, 0.0f)),
+		"third-person boom rises above the pivot when looking down");
 }
 
 void RunPlayerHitboxSelfTests(SelfTestRunner@ t)

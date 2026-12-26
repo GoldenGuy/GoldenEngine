@@ -2,7 +2,8 @@
 // Demo debug overlay. Kept as a free function so DemoGame only orchestrates
 // simulation and rendering.
 
-void DrawDemoHUD(Game@ game, u32 local_seq, u32 ack_seq, uint history_size)
+void DrawDemoHUD(Game@ game, u32 local_seq, u32 ack_seq, uint history_size,
+	bool third_person, bool noclip)
 {
 	CPlayer@ local = getLocalPlayer();
 	if (local is null) return;
@@ -19,6 +20,10 @@ void DrawDemoHUD(Game@ game, u32 local_seq, u32 ack_seq, uint history_size)
 			+ " history " + history_size);
 	ImGui::Text(IsShowingCollision()
 		? "collision hitboxes ON (F3)" : "collision hitboxes OFF (F3)");
+	ImGui::Text(third_person ? "third-person camera ON (V)"
+		: "third-person camera OFF (V)");
+	ImGui::Text(noclip ? "noclip ON (N) - Space up / Ctrl down"
+		: "noclip OFF (N)");
 
 	Entity@ local_entity = game.entities.GetPlayerEntity(GetNetwork().GetLocalNetid());
 	if (local_entity !is null)

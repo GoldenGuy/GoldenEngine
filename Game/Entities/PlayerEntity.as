@@ -14,6 +14,8 @@ const float PLAYER_JUMP_HOLD_GRAVITY = 16.0f;
 const float PLAYER_JUMP_SPEED = 15.0f;
 const float PLAYER_JUMP_CUT = 0.5f;
 const float PLAYER_STEP_HEIGHT = 0.45f;
+const float PLAYER_NOCLIP_SPEED = 12.0f;
+const float PLAYER_NOCLIP_SPRINT_SPEED = 24.0f;
 const float PLAYER_BODY_HEIGHT = 1.7f;
 const float PLAYER_HEAD_SIZE = 0.45f;
 const float PLAYER_HEAD_CENTER_HEIGHT = 1.05f;
@@ -50,6 +52,27 @@ PhysicsMoveResult SimulatePlayerMoveInWorld(PhysicsWorld@ physics,
 	Vec3f position, Vec3f velocity,
 	InputState input, bool grounded, bool jump_was_held, float dt)
 {
+	if (input.Has(InputBit::noclip))
+	{
+		float forward_axis = (input.Has(InputBit::forward) ? 1.0f : 0.0f)
+			- (input.Has(InputBit::back) ? 1.0f : 0.0f);
+		float right_axis = (input.Has(InputBit::right) ? 1.0f : 0.0f)
+			- (input.Has(InputBit::left) ? 1.0f : 0.0f);
+		float up_axis = (input.Has(InputBit::jump) ? 1.0f : 0.0f)
+			- (input.Has(InputBit::descend) ? 1.0f : 0.0f);
+		Vec3f direction = ViewRelativeMoveDirection(input.yaw, input.pitch,
+			forward_axis, right_axis, up_axis);
+		float noclip_speed = input.Has(InputBit::sprint)
+			? PLAYER_NOCLIP_SPRINT_SPEED : PLAYER_NOCLIP_SPEED;
+
+		PhysicsMoveResult result;
+		result.position = position + direction * (noclip_speed * dt);
+		result.velocity = Vec3f(0.0f, 0.0f, 0.0f);
+		result.grounded = false;
+		result.ground_normal = Vec3f(0.0f, 1.0f, 0.0f);
+		return result;
+	}
+
 	float speed = input.Has(InputBit::sprint)
 		? PLAYER_SPRINT_SPEED : PLAYER_WALK_SPEED;
 	float yaw = input.yaw * Maths::Pi / 180.0f;
@@ -134,6 +157,7 @@ class PlayerEntity : Entity
 	float view_bob_step = 0.0f;
 	float view_bob_blend = 0.0f;
 	float strafe_roll = 0.0f;
+	bool local_third_person = false;
 
 	PlayerEntity()
 	{
@@ -303,8 +327,10 @@ class PlayerEntity : Entity
 		if (!alive.Get()) return;
 
 		// Never draw the local avatar in first person: the camera sits inside it.
+		// Third-person keeps the same avatar visible in front of the camera.
 		CPlayer@ local = getLocalPlayer();
-		if (local !is null && owner_netid == local.getNetworkID()) return;
+		if (local !is null && owner_netid == local.getNetworkID()
+			&& !local_third_person) return;
 		if (isServer() && owner_netid == GE_NULL_ID) return;
 
 		Vec3f position = GetRenderPosition(render_tick);
