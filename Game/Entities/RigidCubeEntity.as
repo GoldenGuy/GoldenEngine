@@ -188,9 +188,8 @@ void SpawnRigidCubes(Game@ game, LevelData@ level)
 		base_position = level.spawns[0] + Vec3f(3.0f, 2.5f, 3.0f);
 	for (int i = 0; i < RIGID_CUBE_SPAWN_COUNT; i++)
 	{
-		// Keep the bodies apart: rigid cubes currently collide with static
-		// world geometry, not with each other, so a vertical stack would
-		// simply pass through itself.
+		// Spread the tilted starting bodies so they do not begin overlapping;
+		// rigid-rigid contacts handle anything that converges afterwards.
 		int column = i % 3;
 		int row = i / 3;
 		Vec3f offset((float(column) - 1.0f) * 1.35f, 0.0f,

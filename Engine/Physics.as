@@ -3408,12 +3408,88 @@ bool RigidObbBoxOverlap(PhysicsRigidBody@ body, AABB box,
 	return true;
 }
 
+// Clip a segment to a (possibly rotated) box and return the interval that
+// lies inside it. The edge-clipped vertices below are the vertices of the
+// intersection polyhedron, which is what gives a face supported only near a
+// ledge edge its contacts at the table edge instead of pretending the support
+// is under the cube's own contained corners.
+bool RigidClipSegmentToOrientedBox(Vec3f start, Vec3f end, Vec3f center,
+	Quaternion inverse_orientation, Vec3f half_extents,
+	Vec3f&out clipped_start, Vec3f&out clipped_end)
+{
+	Vec3f delta = end - start;
+	Vec3f local_start = inverse_orientation.opMul(start - center);
+	Vec3f local_delta = inverse_orientation.opMul(delta);
+	float[] offsets = { local_start.x, local_start.y, local_start.z };
+	float[] directions = { local_delta.x, local_delta.y, local_delta.z };
+	float[] extents = { half_extents.x, half_extents.y, half_extents.z };
+	float enter = 0.0f;
+	float leave = 1.0f;
+	const float padding = 0.0001f;
+	for (int i = 0; i < 3; i++)
+	{
+		float extent = extents[i] + padding;
+		float origin = offsets[i];
+		float direction = directions[i];
+		if (Maths::Abs(direction) < 0.0000001f)
+		{
+			if (origin < -extent || origin > extent) return false;
+			continue;
+		}
+		float near = (-extent - origin) / direction;
+		float far = (extent - origin) / direction;
+		if (near > far)
+		{
+			float swap = near;
+			near = far;
+			far = swap;
+		}
+		if (near > enter) enter = near;
+		if (far < leave) leave = far;
+		if (enter > leave + 0.000001f) return false;
+	}
+	clipped_start = start + delta * enter;
+	clipped_end = start + delta * leave;
+	return true;
+}
+
+bool RigidBoxHasPoint(PhysicsRigidContact@[] contacts, Vec3f point,
+	Vec3f normal)
+{
+	for (uint i = 0; i < contacts.size(); i++)
+	{
+		Vec3f delta = contacts[i].point - point;
+		// Contacts separated only along the face normal are the same
+		// support locus. Clipping an edge that plunges into the face can
+		// otherwise add a duplicate a few millimetres above a contained
+		// corner; that duplicate would double-count friction at a second
+		// moment arm and destabilize a perfectly symmetric resting stack.
+		delta -= normal * PhysDot(delta, normal);
+		if (delta.Length() < 0.001f) return true;
+	}
+	return false;
+}
+
 PhysicsRigidContact@[] RigidAppendObbBoxContacts(
 	PhysicsRigidBody@ body, AABB box, Vec3f normal, float depth)
 {
 	PhysicsRigidContact@[] contacts;
 	Vec3f[] corners = RigidBodyCorners(body);
-	bool added = false;
+	Vec3f box_center = (box.min + box.max) * 0.5f;
+	Vec3f box_half = (box.max - box.min) * 0.5f;
+	Quaternion identity(0.0f, 0.0f, 0.0f, 1.0f);
+	Vec3f[] box_corners(8);
+	for (int i = 0; i < 8; i++)
+	{
+		box_corners[i] = Vec3f((i & 4) != 0 ? box.max.x : box.min.x,
+			(i & 2) != 0 ? box.max.y : box.min.y,
+			(i & 1) != 0 ? box.max.z : box.min.z);
+	}
+
+	// Keep the established contained-vertex contacts first and in their
+	// original order. For a flush, fully supported face these are already the
+	// whole manifold, so adding the clipped vertices below must not perturb
+	// the stable resting stack's solve order.
 	for (uint i = 0; i < corners.size(); i++)
 	{
 		Vec3f ignored;
@@ -3425,28 +3501,86 @@ PhysicsRigidContact@[] RigidAppendObbBoxContacts(
 		c.normal = normal;
 		c.depth = depth;
 		contacts.insertLast(c);
-		added = true;
 	}
 	Quaternion inverse = body.orientation.Inverse();
-	for (int x = 0; x < 2; x++) for (int y = 0; y < 2; y++)
-	for (int z = 0; z < 2; z++)
+	for (uint i = 0; i < box_corners.size(); i++)
 	{
-		Vec3f p(x == 0 ? box.min.x : box.max.x,
-			y == 0 ? box.min.y : box.max.y,
-			z == 0 ? box.min.z : box.max.z);
-		Vec3f local = inverse.opMul(p - body.position);
+		Vec3f local = inverse.opMul(box_corners[i] - body.position);
 		if (Maths::Abs(local.x) > body.half_extents.x + 0.0005f
 			|| Maths::Abs(local.y) > body.half_extents.y + 0.0005f
 			|| Maths::Abs(local.z) > body.half_extents.z + 0.0005f)
 			continue;
 		PhysicsRigidContact@ c = PhysicsRigidContact();
-		c.point = p;
+		c.point = box_corners[i];
 		c.normal = normal;
 		c.depth = depth;
 		contacts.insertLast(c);
-		added = true;
 	}
-	if (!added)
+
+	// Dynamic-box edges entering a static-box face.
+	for (int i = 0; i < 8; i++)
+	{
+		for (int bit = 0; bit < 3; bit++)
+		{
+			if ((i & (1 << bit)) != 0) continue;
+			int j = i | (1 << bit);
+			Vec3f clipped_0;
+			Vec3f clipped_1;
+			if (!RigidClipSegmentToOrientedBox(corners[i], corners[j],
+				box_center, identity, box_half, clipped_0, clipped_1))
+				continue;
+			if (!RigidBoxHasPoint(contacts, clipped_0, normal))
+			{
+				PhysicsRigidContact@ c = PhysicsRigidContact();
+				c.point = clipped_0;
+				c.normal = normal;
+				c.depth = depth;
+				contacts.insertLast(c);
+			}
+			if (!RigidBoxHasPoint(contacts, clipped_1, normal))
+			{
+				PhysicsRigidContact@ c = PhysicsRigidContact();
+				c.point = clipped_1;
+				c.normal = normal;
+				c.depth = depth;
+				contacts.insertLast(c);
+			}
+		}
+	}
+
+	// A static box edge can also cut through a rotated face while none of the
+	// rigid body's corners are inside the static box.
+	for (int i = 0; i < 8; i++)
+	{
+		for (int bit = 0; bit < 3; bit++)
+		{
+			if ((i & (1 << bit)) != 0) continue;
+			int j = i | (1 << bit);
+			Vec3f clipped_0;
+			Vec3f clipped_1;
+			if (!RigidClipSegmentToOrientedBox(box_corners[i],
+				box_corners[j], body.position, inverse,
+				body.half_extents, clipped_0, clipped_1))
+				continue;
+			if (!RigidBoxHasPoint(contacts, clipped_0, normal))
+			{
+				PhysicsRigidContact@ c = PhysicsRigidContact();
+				c.point = clipped_0;
+				c.normal = normal;
+				c.depth = depth;
+				contacts.insertLast(c);
+			}
+			if (!RigidBoxHasPoint(contacts, clipped_1, normal))
+			{
+				PhysicsRigidContact@ c = PhysicsRigidContact();
+				c.point = clipped_1;
+				c.normal = normal;
+				c.depth = depth;
+				contacts.insertLast(c);
+			}
+		}
+	}
+	if (contacts.size() == 0)
 	{
 		// Edge-edge hit with no contained vertex: use the midpoint of the
 		// opposing support points as the contact location.

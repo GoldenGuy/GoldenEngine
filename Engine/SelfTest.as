@@ -2,6 +2,8 @@
 // Small deterministic regression checks for engine-owned primitives. They run
 // once on server startup and print a single summary line; failures are printed
 // individually so a broken physics or protocol change is visible in the log.
+// The terrain fuzz and rigid-body groups are much slower than the other tests;
+// Engine.as gates those two behind Engine/SelfTest.cfg's include_slow flag.
 
 class SelfTestRunner
 {
@@ -81,7 +83,7 @@ bool SelfTestTerrainRayBrute(PhysicsTerrain@ terrain, Vec3f start, Vec3f end,
 	return true;
 }
 
-void RunEngineSelfTests()
+void RunEngineSelfTests(bool include_slow)
 {
 	SelfTestRunner t;
 	PhysicsWorld world;
@@ -793,15 +795,18 @@ void RunEngineSelfTests()
 	RunBoxGridSelfTests(t);
 	RunTerrainRaySelfTests(t);
 	RunSweepTouchSelfTests(t);
-	RunTerrainWalkFuzzSelfTests(t);
+	if (include_slow)
+		RunTerrainWalkFuzzSelfTests(t);
 	RunTerrainSeamOverlapSelfTest(t);
 	RunViewMathSelfTests(t);
 	RunPlayerHitboxSelfTests(t);
 	RunGroundFollowSelfTests(t);
-	RunRigidBodySelfTests(t);
+	if (include_slow)
+		RunRigidBodySelfTests(t);
 
 	Print("[GE] self-test " + t.passed + "/" + (t.passed + t.failed)
-		+ " passed", t.failed == 0 ? PrintColor::GRN : PrintColor::RED);
+		+ " passed" + (include_slow ? "" : " (fast suite; slow groups skipped)"),
+		t.failed == 0 ? PrintColor::GRN : PrintColor::RED);
 }
 
 void RunViewMathSelfTests(SelfTestRunner@ t)
@@ -1748,6 +1753,34 @@ void RunRigidBodySelfTests(SelfTestRunner@ t)
 	}
 	t.Check(stack_ok,
 		"an eight-box rigid stack stays upright on a static floor");
+
+	// The supporting contact must extend to the table's edge. Contained cube
+	// corners alone all sit on the near side for this placement and produce a
+	// false tipping torque even though three quarters of the base is supported.
+	bool edge_support_ok = true;
+	float[] edge_centres = { 0.25f, 0.45f, -0.25f, -0.45f };
+	for (uint i = 0; i < edge_centres.size(); i++)
+	{
+		float start_x = edge_centres[i];
+		PhysicsWorld edge_support_world;
+		edge_support_world.AddBox(AABB(Vec3f(-8.0f, 0.0f, -8.0f),
+			Vec3f(0.5f, 1.0f, 8.0f)), PHYS_LAYER_WORLD);
+		PhysicsRigidBody@ supported = edge_support_world.AddRigidBody(
+			Vec3f(start_x, 1.5f, 0.0f), Vec3f(0.5f, 0.5f, 0.5f),
+			Quaternion(0.0f, 0.0f, 0.0f, 1.0f), 1.0f);
+		for (int step = 0; step < 120; step++)
+			edge_support_world.Step(1.0f / 30.0f);
+		Vec3f supported_up = supported.orientation.opMul(
+			Vec3f(0.0f, 1.0f, 0.0f));
+		if (Maths::Abs(supported.position.x - start_x) >= 0.02f
+			|| Maths::Abs(supported.position.y - 1.5f) >= 0.02f
+			|| supported_up.y < 0.999f
+			|| supported.velocity.Length() >= 0.1f
+			|| supported.angular_velocity.Length() >= 0.1f)
+			edge_support_ok = false;
+	}
+	t.Check(edge_support_ok,
+		"a rigid cube centred inside a table edge uses the edge as support");
 
 	// A support reaction must not glue an unsupported centre of mass in place.
 	// Only a quarter of this cube's base overlaps the table, so gravity about

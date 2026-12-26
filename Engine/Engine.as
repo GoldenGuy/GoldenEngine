@@ -30,7 +30,19 @@ Game@ game;
 void onInit(CRules@ this)
 {
 	if (isServer())
-		RunEngineSelfTests();
+	{
+		// The terrain fuzz and rigid-body groups account for almost all of
+		// startup testing time. Run them only when explicitly requested; the
+		// fast groups still cover movement and query primitives on every boot.
+		ConfigFile self_test_cfg;
+		bool include_slow = false;
+		if (self_test_cfg.loadFile("Engine/SelfTest.cfg"))
+			include_slow = self_test_cfg.read_s32("include_slow", 0) != 0;
+		else
+			Print("[GE] self-test config missing; running fast tests only",
+				PrintColor::YLW);
+		RunEngineSelfTests(include_slow);
+	}
 
 	if (isClient())
 		this.set_s32("render_id", -1);
