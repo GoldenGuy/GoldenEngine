@@ -194,6 +194,29 @@ void DrawCube(Vec3f center, Vec3f size, float yaw_deg = 0.0f,
 	DrawMesh(GetCubeMesh(), center, size, yaw_deg, color);
 }
 
+// Draw the unit cube at an arbitrary quaternion orientation. The mesh uses
+// its unscaled unit extents, so scale around its centre before rotating.
+void DrawOrientedCube(Vec3f center, Vec3f size, Quaternion orientation,
+	SColor color = SColor(0xffffffff))
+{
+	SMesh@ mesh = GetCubeMesh();
+	if (mesh is null) return;
+	SMaterial@ material = mesh.GetMaterial();
+	if (material !is null)
+		material.SetEmissiveColor(color);
+	SetShaderTint(color);
+
+	float[] scale, rotation, model;
+	Matrix::MakeIdentity(scale);
+	Matrix::SetScale(scale, size.x, size.y, size.z);
+	rotation.resize(16);
+	orientation.getMatrix(rotation);
+	Matrix::Multiply(scale, rotation, model);
+	Matrix::SetTranslation(model, center.x, center.y, center.z);
+	Render::SetModelTransform(model);
+	mesh.RenderMeshWithMaterial();
+}
+
 void DrawDebugCube(Vec3f center, Vec3f size, SColor color = SColor(0xffffffff))
 {
 	if (g_cube_debug is null) return;

@@ -934,6 +934,60 @@ class PhysicsBody
 	}
 };
 
+// A quaternion-oriented box solved against the static world. Unlike the
+// AABB PhysicsBody above, its orientation is part of the state: gravity can
+// create torque through off-centre contacts, and angular momentum carries
+// through collisions. PhysicsWorld::Step advances these bodies alongside the
+// existing AABB bodies.
+class PhysicsRigidBody
+{
+	Vec3f position;
+	Quaternion orientation;
+	Vec3f velocity;
+	Vec3f angular_velocity;
+	Vec3f half_extents;
+	float mass = 1.0f;
+	float inv_mass = 1.0f;
+	Vec3f inv_inertia_local = Vec3f(8.0f, 8.0f, 8.0f);
+	float restitution = 0.12f;
+	float friction = 0.65f;
+	float linear_drag = 0.05f;
+	float angular_drag = 0.15f;
+	float gravity_scale = 1.0f;
+	u16 layer = PHYS_LAYER_ACTOR;
+	u16 mask = PHYS_LAYER_WORLD;
+	bool dynamic = true;
+	bool active = true;
+	bool grounded = false;
+
+	void SetMass(float new_mass)
+	{
+		mass = Maths::Max(0.01f, new_mass);
+		inv_mass = 1.0f / mass;
+		// Solid box: I_x = m/3 * (hy^2 + hz^2), likewise for y and z.
+		float ix = mass / 3.0f
+			* (half_extents.y * half_extents.y
+				+ half_extents.z * half_extents.z);
+		float iy = mass / 3.0f
+			* (half_extents.x * half_extents.x
+				+ half_extents.z * half_extents.z);
+		float iz = mass / 3.0f
+			* (half_extents.x * half_extents.x
+				+ half_extents.y * half_extents.y);
+		inv_inertia_local = Vec3f(
+			ix > 0.000001f ? 1.0f / ix : 0.0f,
+			iy > 0.000001f ? 1.0f / iy : 0.0f,
+			iz > 0.000001f ? 1.0f / iz : 0.0f);
+	}
+};
+
+class PhysicsRigidContact
+{
+	Vec3f point;
+	Vec3f normal;
+	float depth = 0.0f;
+};
+
 // Exact segment-vs-AABB slab test. Shared by physics queries and gameplay
 // code that sweeps a segment against a dynamic target box.
 bool RayAABB(Vec3f start, Vec3f end, AABB box, float&out hit_t,
@@ -1344,6 +1398,7 @@ class PhysicsWorld
 	private PhysicsHull@[] hulls;
 	private PhysicsTerrain@[] terrains;
 	private PhysicsBody@[] bodies;
+	private PhysicsRigidBody@[] rigid_bodies;
 	private int next_id = 1;
 	private uint geometry_revision = 0;
 	private float[] hull_prefix_max_x;
@@ -1369,6 +1424,7 @@ class PhysicsWorld
 		hulls.resize(0);
 		terrains.resize(0);
 		bodies.resize(0);
+		rigid_bodies.resize(0);
 		next_id = 1;
 		geometry_revision++;
 	}
@@ -1395,6 +1451,44 @@ class PhysicsWorld
 			if (bodies[i] is body)
 			{
 				bodies.removeAt(i);
+				return;
+			}
+		}
+	}
+
+	PhysicsRigidBody@ AddRigidBody(Vec3f position, Vec3f half_extents,
+		Quaternion orientation, float mass = 1.0f,
+		u16 layer = PHYS_LAYER_ACTOR, u16 mask = PHYS_LAYER_WORLD)
+	{
+		PhysicsRigidBody@ body = PhysicsRigidBody();
+		body.position = position;
+		body.orientation = RigidNormalizeQuat(orientation);
+		body.half_extents = half_extents;
+		body.layer = layer;
+		body.mask = mask;
+		body.SetMass(mass);
+		rigid_bodies.insertLast(body);
+		return body;
+	}
+
+	uint RigidBodyCount() const
+	{
+		return rigid_bodies.size();
+	}
+
+	PhysicsRigidBody@ GetRigidBody(uint index)
+	{
+		if (index >= rigid_bodies.size()) return null;
+		return rigid_bodies[index];
+	}
+
+	void RemoveRigidBody(PhysicsRigidBody@ body)
+	{
+		for (uint i = 0; i < rigid_bodies.size(); i++)
+		{
+			if (rigid_bodies[i] is body)
+			{
+				rigid_bodies.removeAt(i);
 				return;
 			}
 		}
@@ -1464,6 +1558,24 @@ class PhysicsWorld
 				}
 			}
 			if (!overlap_found) break;
+		}
+
+		StepRigidBodies(dt);
+	}
+
+	private void StepRigidBodies(float dt)
+	{
+		if (dt <= 0.0f) return;
+		// Several small substeps keep fast falls well inside the contact skin
+		// and make sequential impulses hold a resting box steady.
+		const int substeps = 4;
+		float h = dt / float(substeps);
+		for (uint i = 0; i < rigid_bodies.size(); i++)
+		{
+			PhysicsRigidBody@ body = rigid_bodies[i];
+			if (body is null || !body.active || !body.dynamic) continue;
+			for (int s = 0; s < substeps; s++)
+				RigidBodySubstep(this, body, h);
 		}
 	}
 
@@ -2727,6 +2839,325 @@ class PhysicsWorld
 		return drop;
 	}
 };
+
+// ---------------------------------------------------------------------------
+// Quaternion-oriented rigid boxes
+// ---------------------------------------------------------------------------
+
+Quaternion RigidNormalizeQuat(Quaternion q)
+{
+	float len = Maths::Sqrt(q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w);
+	if (len > 0.000001f)
+	{
+		q.x /= len;
+		q.y /= len;
+		q.z /= len;
+		q.w /= len;
+	}
+	else
+	{
+		q = Quaternion(0.0f, 0.0f, 0.0f, 1.0f);
+	}
+	// q and -q describe the same orientation. Keeping w non-negative makes the
+	// three replicated rotation fields sufficient to reconstruct q.w on clients.
+	if (q.w < 0.0f)
+	{
+		q.x = -q.x;
+		q.y = -q.y;
+		q.z = -q.z;
+		q.w = -q.w;
+	}
+	return q;
+}
+
+Quaternion RigidQuatFromNet(Vec3f rotation)
+{
+	float vv = rotation.x * rotation.x + rotation.y * rotation.y
+		+ rotation.z * rotation.z;
+	float ww = 1.0f - vv;
+	Quaternion q(rotation.x, rotation.y, rotation.z,
+		ww > 0.0f ? Maths::Sqrt(ww) : 0.0f);
+	return RigidNormalizeQuat(q);
+}
+
+Quaternion RigidQuatLerp(Quaternion a, Quaternion b, float t)
+{
+	float dot = a.w * b.w + a.x * b.x + a.y * b.y + a.z * b.z;
+	if (dot < 0.0f)
+	{
+		b.x = -b.x;
+		b.y = -b.y;
+		b.z = -b.z;
+		b.w = -b.w;
+	}
+	Quaternion q(a.x * (1.0f - t) + b.x * t,
+		a.y * (1.0f - t) + b.y * t,
+		a.z * (1.0f - t) + b.z * t,
+		a.w * (1.0f - t) + b.w * t);
+	return RigidNormalizeQuat(q);
+}
+
+Vec3f[] RigidBodyCorners(PhysicsRigidBody@ body)
+{
+	Vec3f[] corners;
+	corners.resize(8);
+	Vec3f h = body.half_extents;
+	int n = 0;
+	for (int sx = -1; sx <= 1; sx += 2)
+	{
+		for (int sy = -1; sy <= 1; sy += 2)
+		{
+			for (int sz = -1; sz <= 1; sz += 2)
+			{
+				Vec3f local(float(sx) * h.x, float(sy) * h.y,
+					float(sz) * h.z);
+				corners[n] = body.position
+					+ body.orientation.opMul(local);
+				n++;
+			}
+		}
+	}
+	return corners;
+}
+
+Vec3f RigidInverseInertia(PhysicsRigidBody@ body, Vec3f value)
+{
+	Quaternion q = body.orientation;
+	Quaternion inverse = q.Inverse();
+	Vec3f local = inverse.opMul(value);
+	local.x *= body.inv_inertia_local.x;
+	local.y *= body.inv_inertia_local.y;
+	local.z *= body.inv_inertia_local.z;
+	return body.orientation.opMul(local);
+}
+
+void RigidApplyImpulse(PhysicsRigidBody@ body, Vec3f impulse, Vec3f r)
+{
+	body.velocity += impulse * body.inv_mass;
+	body.angular_velocity += RigidInverseInertia(body, PhysCross(r, impulse));
+}
+
+bool RigidPointInBox(Vec3f p, AABB box, Vec3f&out normal, float&out depth)
+{
+	if (p.x < box.min.x - 0.0001f || p.x > box.max.x + 0.0001f
+		|| p.y < box.min.y - 0.0001f || p.y > box.max.y + 0.0001f
+		|| p.z < box.min.z - 0.0001f || p.z > box.max.z + 0.0001f)
+		return false;
+	float best = p.x - box.min.x;
+	normal = Vec3f(-1.0f, 0.0f, 0.0f);
+	float d = box.max.x - p.x;
+	if (d < best) { best = d; normal = Vec3f(1.0f, 0.0f, 0.0f); }
+	d = p.y - box.min.y;
+	if (d < best) { best = d; normal = Vec3f(0.0f, -1.0f, 0.0f); }
+	d = box.max.y - p.y;
+	if (d < best) { best = d; normal = Vec3f(0.0f, 1.0f, 0.0f); }
+	d = p.z - box.min.z;
+	if (d < best) { best = d; normal = Vec3f(0.0f, 0.0f, -1.0f); }
+	d = box.max.z - p.z;
+	if (d < best) { best = d; normal = Vec3f(0.0f, 0.0f, 1.0f); }
+	depth = Maths::Max(0.0f, best);
+	return best >= -0.0001f;
+}
+
+bool RigidPointInHull(Vec3f p, PhysicsHull@ hull, Vec3f&out normal,
+	float&out depth)
+{
+	float best = 1.0e30f;
+	Vec3f best_normal;
+	for (uint i = 0; i < hull.normals.size(); i++)
+	{
+		float d = hull.offsets[i] - PhysDot(hull.normals[i], p);
+		if (d < -0.0001f) return false;
+		if (d < best)
+		{
+			best = d;
+			best_normal = hull.normals[i];
+		}
+	}
+	if (best > 1.0e29f) return false;
+	normal = best_normal;
+	depth = Maths::Max(0.0f, best);
+	return true;
+}
+
+PhysicsRigidContact@[] RigidCollectContacts(PhysicsWorld@ world,
+	PhysicsRigidBody@ body)
+{
+	PhysicsRigidContact@[] contacts;
+	Vec3f[] corners = RigidBodyCorners(body);
+	Vec3f lo = corners[0];
+	Vec3f hi = corners[0];
+	for (uint i = 1; i < corners.size(); i++)
+	{
+		lo.x = Maths::Min(lo.x, corners[i].x);
+		lo.y = Maths::Min(lo.y, corners[i].y);
+		lo.z = Maths::Min(lo.z, corners[i].z);
+		hi.x = Maths::Max(hi.x, corners[i].x);
+		hi.y = Maths::Max(hi.y, corners[i].y);
+		hi.z = Maths::Max(hi.z, corners[i].z);
+	}
+	AABB body_bounds(lo, hi);
+
+	// Static boxes: a touching or intersecting corner has a unique nearest
+	// face. Multiple corners on the same face are intentional: they spread
+	// support impulses and produce torque for tipping and tumbling.
+	for (uint b = 0; b < world.BoxCount(); b++)
+	{
+		PhysicsBox@ box = world.GetBox(b);
+		if (box is null || (box.layer & body.mask) == 0) continue;
+		if (body_bounds.max.x < box.box.min.x - 0.0005f
+			|| body_bounds.min.x > box.box.max.x + 0.0005f
+			|| body_bounds.max.y < box.box.min.y - 0.0005f
+			|| body_bounds.min.y > box.box.max.y + 0.0005f
+			|| body_bounds.max.z < box.box.min.z - 0.0005f
+			|| body_bounds.min.z > box.box.max.z + 0.0005f)
+			continue;
+		for (uint c = 0; c < corners.size(); c++)
+		{
+			Vec3f normal;
+			float depth;
+			if (!RigidPointInBox(corners[c], box.box, normal, depth))
+				continue;
+			PhysicsRigidContact@ contact = PhysicsRigidContact();
+			contact.point = corners[c];
+			contact.normal = normal;
+			contact.depth = depth;
+			contacts.insertLast(contact);
+		}
+	}
+
+	// Convex hulls use their outward plane normals for both containment and
+	// the push depth, so the same corner contacts work on ramps and walls.
+	for (uint h = 0; h < world.HullCount(); h++)
+	{
+		PhysicsHull@ hull = world.GetHull(h);
+		if (hull is null || (hull.layer & body.mask) == 0) continue;
+		if (body_bounds.max.x < hull.bounds.min.x
+			|| body_bounds.min.x > hull.bounds.max.x
+			|| body_bounds.max.y < hull.bounds.min.y
+			|| body_bounds.min.y > hull.bounds.max.y
+			|| body_bounds.max.z < hull.bounds.min.z
+			|| body_bounds.min.z > hull.bounds.max.z)
+			continue;
+		for (uint c = 0; c < corners.size(); c++)
+		{
+			Vec3f normal;
+			float depth;
+			if (!RigidPointInHull(corners[c], hull, normal, depth))
+				continue;
+			PhysicsRigidContact@ contact = PhysicsRigidContact();
+			contact.point = corners[c];
+			contact.normal = normal;
+			contact.depth = depth;
+			contacts.insertLast(contact);
+		}
+	}
+
+	// Terrain is a one-sided thicknessless surface. Probe each corner with a
+	// short vertical ray so the actual triangle is used (preserving caves and
+	// tunnels instead of collapsing to a height field).
+	for (uint t = 0; t < world.TerrainCount(); t++)
+	{
+		PhysicsTerrain@ terrain = world.GetTerrain(t);
+		if (terrain is null || (terrain.layer & body.mask) == 0) continue;
+		const float reach = 0.6f;
+		for (uint c = 0; c < corners.size(); c++)
+		{
+			Vec3f p = corners[c];
+			Vec3f start(p.x, p.y + reach, p.z);
+			Vec3f end(p.x, p.y - reach, p.z);
+			float hit_t;
+			Vec3f normal;
+			if (!terrain.Raycast(start, end, hit_t, normal)) continue;
+			Vec3f point = start + (end - start) * hit_t;
+			if (point.y < p.y - 0.0001f) continue;
+			if (normal.y < 0.0f) normal = normal * -1.0f;
+			if (normal.y < 0.05f) continue;
+			PhysicsRigidContact@ contact = PhysicsRigidContact();
+			contact.point = point;
+			contact.normal = normal;
+			contact.depth = Maths::Max(0.0f, point.y - p.y);
+			contacts.insertLast(contact);
+		}
+	}
+	return contacts;
+}
+
+void RigidSolveContact(PhysicsRigidBody@ body, PhysicsRigidContact@ contact)
+{
+	Vec3f r = contact.point - body.position;
+	Vec3f vp = body.velocity + PhysCross(body.angular_velocity, r);
+	float vn = PhysDot(vp, contact.normal);
+	if (vn >= 0.0f) return;
+
+	Vec3f rn = PhysCross(r, contact.normal);
+	Vec3f angular = RigidInverseInertia(body, rn);
+	float denominator = body.inv_mass
+		+ PhysDot(PhysCross(angular, r), contact.normal);
+	if (denominator < 0.000001f) return;
+
+	float restitution = vn < -1.0f ? body.restitution : 0.0f;
+	float normal_impulse = -(1.0f + restitution) * vn / denominator;
+	if (normal_impulse <= 0.0f) return;
+	RigidApplyImpulse(body, contact.normal * normal_impulse, r);
+
+	// Coulomb friction at the same contact point. This is what turns a
+	// sideways push on a grounded cube into tipping instead of pure sliding.
+	vp = body.velocity + PhysCross(body.angular_velocity, r);
+	Vec3f tangent = vp - contact.normal * PhysDot(vp, contact.normal);
+	float tangent_len = tangent.Length();
+	if (tangent_len < 0.00001f) return;
+	tangent *= 1.0f / tangent_len;
+	Vec3f rt = PhysCross(r, tangent);
+	Vec3f angular_t = RigidInverseInertia(body, rt);
+	float tangent_denominator = body.inv_mass
+		+ PhysDot(PhysCross(angular_t, r), tangent);
+	if (tangent_denominator < 0.000001f) return;
+	float jt = -PhysDot(vp, tangent) / tangent_denominator;
+	float max_friction = body.friction * normal_impulse;
+	jt = Maths::Max(-max_friction, Maths::Min(max_friction, jt));
+	RigidApplyImpulse(body, tangent * jt, r);
+}
+
+void RigidBodySubstep(PhysicsWorld@ world, PhysicsRigidBody@ body, float h)
+{
+	body.velocity += world.gravity * (body.gravity_scale * h);
+	body.velocity *= 1.0f / (1.0f + body.linear_drag * h);
+	body.angular_velocity *= 1.0f / (1.0f + body.angular_drag * h);
+
+	Vec3f omega = body.angular_velocity;
+	float omega_len = omega.Length();
+	if (omega_len > 0.000001f)
+	{
+		Vec3f axis = omega * (1.0f / omega_len);
+		Quaternion turn = QuatFromAngleAxis(omega_len * h, axis);
+		body.orientation = RigidNormalizeQuat(turn.opMul(body.orientation));
+	}
+	body.position += body.velocity * h;
+
+	PhysicsRigidContact@[] contacts = RigidCollectContacts(world, body);
+	for (int iteration = 0; iteration < 6; iteration++)
+		for (uint i = 0; i < contacts.size(); i++)
+			RigidSolveContact(body, contacts[i]);
+
+	body.grounded = false;
+	float deepest = 0.0f;
+	Vec3f up_normal(0.0f, 1.0f, 0.0f);
+	for (uint i = 0; i < contacts.size(); i++)
+	{
+		if (contacts[i].normal.y > 0.55f) body.grounded = true;
+		if (contacts[i].depth > deepest)
+		{
+			deepest = contacts[i].depth;
+			up_normal = contacts[i].normal;
+		}
+	}
+	// Remove accumulated penetration after the velocity pass. Split-impulse
+	// solvers normally use a pseudo velocity; translating the body directly is
+	// simpler and keeps both the position and all existing APIs in meters.
+	if (deepest > 0.0002f)
+		body.position += up_normal * (deepest - 0.0001f);
+}
 
 PhysicsWorld@ g_physics;
 

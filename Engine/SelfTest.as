@@ -798,6 +798,7 @@ void RunEngineSelfTests()
 	RunViewMathSelfTests(t);
 	RunPlayerHitboxSelfTests(t);
 	RunGroundFollowSelfTests(t);
+	RunRigidBodySelfTests(t);
 
 	Print("[GE] self-test " + t.passed + "/" + (t.passed + t.failed)
 		+ " passed", t.failed == 0 ? PrintColor::GRN : PrintColor::RED);
@@ -1565,4 +1566,97 @@ void RunTerrainRaySelfTests(SelfTestRunner@ t)
 	t.Check(terrain_grid_id > 0 && ray_matches == int(ray_starts.size()),
 		"terrain ray buckets match brute force");
 	t.Check(ray_hits > 10, "terrain ray bucket test exercises hits");
+}
+
+void RunRigidBodySelfTests(SelfTestRunner@ t)
+{
+	PhysicsWorld flat_world;
+	flat_world.AddBox(AABB(Vec3f(-8.0f, 0.0f, -8.0f),
+		Vec3f(8.0f, 1.0f, 8.0f)), PHYS_LAYER_WORLD);
+	PhysicsRigidBody@ resting = flat_world.AddRigidBody(
+		Vec3f(0.0f, 2.0f, 0.0f), Vec3f(0.5f, 0.5f, 0.5f),
+		Quaternion(0.0f, 0.0f, 0.0f, 1.0f), 1.0f);
+	for (int i = 0; i < 120; i++) flat_world.Step(1.0f / 30.0f);
+	t.Check(resting.grounded
+		&& Maths::Abs(resting.position.y - 1.5f) < 0.03f
+		&& resting.velocity.Length() < 0.12f
+		&& resting.angular_velocity.Length() < 0.2f,
+		"rigid box falls and settles flat on a static box");
+
+	// A box dropped at an angle has to make contact through a corner and
+	// acquire angular velocity from that off-centre impulse.
+	PhysicsWorld tipped_world;
+	tipped_world.AddBox(AABB(Vec3f(-8.0f, 0.0f, -8.0f),
+		Vec3f(8.0f, 1.0f, 8.0f)), PHYS_LAYER_WORLD);
+	Quaternion tilted = QuatFromAngleAxis(0.35f, Vec3f(0.0f, 0.0f, 1.0f));
+	PhysicsRigidBody@ tipped = tipped_world.AddRigidBody(
+		Vec3f(0.0f, 2.0f, 0.0f), Vec3f(0.5f, 0.5f, 0.5f), tilted, 1.0f);
+	float peak_spin = 0.0f;
+	for (int i = 0; i < 150; i++)
+	{
+		tipped_world.Step(1.0f / 30.0f);
+		peak_spin = Maths::Max(peak_spin, tipped.angular_velocity.Length());
+	}
+	Vec3f up_axis = tipped.orientation.opMul(Vec3f(0.0f, 1.0f, 0.0f));
+	t.Check(peak_spin > 0.2f
+		&& Maths::Abs(up_axis.y) > 0.995f
+		&& tipped.position.y > 1.35f && tipped.position.y < 1.6f,
+		"an off-centre landing produces rotation and settles on a face");
+
+	// A corner impulse must couple through the inverse inertia tensor, not
+	// merely add to a free angular velocity independently of the hit point.
+	PhysicsWorld inertia_world;
+	inertia_world.gravity = Vec3f(0.0f, 0.0f, 0.0f);
+	PhysicsRigidBody@ inertia_body = inertia_world.AddRigidBody(
+		Vec3f(0.0f, 0.0f, 0.0f), Vec3f(0.5f, 0.5f, 0.5f),
+		Quaternion(0.0f, 0.0f, 0.0f, 1.0f), 2.0f);
+	RigidApplyImpulse(inertia_body, Vec3f(0.0f, 0.0f, 1.0f),
+		Vec3f(0.5f, 0.0f, 0.0f));
+	t.Check(inertia_body.velocity.z > 0.0f
+		&& inertia_body.velocity.z < 1.0f
+		&& inertia_body.angular_velocity.y < -0.1f
+		&& Maths::Abs(inertia_body.angular_velocity.x) < 0.001f
+		&& Maths::Abs(inertia_body.angular_velocity.z) < 0.001f,
+		"rigid-body corner impulse uses mass and inverse inertia");
+
+	// A horizontal impact turns into torque at floor level; friction should
+	// slow the slide and can tip the box, but no corner may pass through the
+	// wall or floor.
+	PhysicsWorld wall_world;
+	wall_world.AddBox(AABB(Vec3f(-8.0f, 0.0f, -8.0f),
+		Vec3f(8.0f, 1.0f, 8.0f)), PHYS_LAYER_WORLD);
+	wall_world.AddBox(AABB(Vec3f(3.0f, 1.0f, -4.0f),
+		Vec3f(4.0f, 5.0f, 4.0f)), PHYS_LAYER_WORLD);
+	PhysicsRigidBody@ slider = wall_world.AddRigidBody(
+		Vec3f(0.0f, 1.5f, 0.0f), Vec3f(0.5f, 0.5f, 0.5f),
+		Quaternion(0.0f, 0.0f, 0.0f, 1.0f), 1.0f);
+	slider.velocity.x = 8.0f;
+	bool stayed_clear = true;
+	for (int i = 0; i < 120; i++)
+	{
+		wall_world.Step(1.0f / 30.0f);
+		if (slider.position.x > 2.55f || slider.position.y < 1.35f)
+			stayed_clear = false;
+	}
+	t.Check(stayed_clear && slider.velocity.x < 0.5f,
+		"a rigid box collides with a wall without tunnelling");
+
+	// Terrain takes a separate contact path from boxes; a tumbling box must
+	// still find the actual triangle surface and come to rest above it.
+	PhysicsWorld terrain_world;
+	Vec3f[] terrain_verts = {
+		Vec3f(-8.0f, 1.0f, -8.0f), Vec3f(8.0f, 1.0f, -8.0f),
+		Vec3f(-8.0f, 1.0f, 8.0f), Vec3f(8.0f, 1.0f, 8.0f)
+	};
+	uint16[] terrain_indices = { 0, 2, 1, 1, 2, 3 };
+	terrain_world.AddTerrain(terrain_verts, terrain_indices,
+		PHYS_LAYER_WORLD);
+	PhysicsRigidBody@ terrain_body = terrain_world.AddRigidBody(
+		Vec3f(0.0f, 2.5f, 0.0f), Vec3f(0.5f, 0.5f, 0.5f),
+		Quaternion(0.0f, 0.0f, 0.0f, 1.0f), 1.0f);
+	for (int i = 0; i < 120; i++) terrain_world.Step(1.0f / 30.0f);
+	t.Check(terrain_body.position.y > 1.35f
+		&& terrain_body.position.y < 1.65f
+		&& terrain_body.velocity.Length() < 0.15f,
+		"rigid box lands on triangle terrain");
 }
