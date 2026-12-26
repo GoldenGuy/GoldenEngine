@@ -760,6 +760,7 @@ void RunEngineSelfTests()
 	RunTerrainSeamOverlapSelfTest(t);
 	RunViewMathSelfTests(t);
 	RunPlayerHitboxSelfTests(t);
+	RunGroundFollowSelfTests(t);
 
 	Print("[GE] self-test " + t.passed + "/" + (t.passed + t.failed)
 		+ " passed", t.failed == 0 ? PrintColor::GRN : PrintColor::RED);
@@ -834,6 +835,162 @@ void RunPlayerHitboxSelfTests(SelfTestRunner@ t)
 		&& position.z > 0.55f && position.z < 0.75f
 		&& Maths::Abs(position.y - 0.85f) < 0.01f,
 		"player hitbox includes the head while feet remain on the ground");
+}
+
+void RunGroundFollowSelfTests(SelfTestRunner@ t)
+{
+	InputState walk;
+	walk.yaw = -90.0f;
+	walk.Set(InputBit::forward, true);
+
+	// Descending a staircase used to lose support at every tread: the player
+	// went airborne for several ticks and could not jump during that gap.
+	PhysicsWorld stair_world;
+	for (int s = 0; s < 5; s++)
+	{
+		float top = float(s + 1) * 0.3f;
+		stair_world.AddBox(AABB(Vec3f(float(s) * 0.5f, -1.0f, -2.0f),
+			Vec3f(float(s + 1) * 0.5f, top, 2.0f)), PHYS_LAYER_WORLD);
+	}
+	Vec3f stair_pos(2.25f, 1.5f + 0.85f, 0.0f);
+	Vec3f stair_vel;
+	bool stair_grounded = true;
+	bool stair_stayed_grounded = true;
+	bool stair_reached_bottom = false;
+	for (int i = 0; i < 60; i++)
+	{
+		PhysicsMoveResult r = SimulatePlayerMoveInWorld(stair_world,
+			stair_pos, stair_vel, walk, stair_grounded, false, 1.0f / 30.0f);
+		stair_pos = r.position;
+		stair_vel = r.velocity;
+		stair_grounded = r.grounded;
+		if (!stair_grounded) stair_stayed_grounded = false;
+		if (stair_pos.x < 0.30f)
+		{
+			stair_reached_bottom = true;
+			break;
+		}
+	}
+	t.Check(stair_stayed_grounded && stair_reached_bottom
+		&& stair_grounded && stair_pos.y < 1.60f,
+		"player stays grounded while walking down box stairs");
+
+	// The same descent must leave jump input usable. Check it mid-stair rather
+	// than only at the flat top or after settling at the bottom.
+	stair_pos = Vec3f(2.25f, 1.5f + 0.85f, 0.0f);
+	stair_vel = Vec3f();
+	stair_grounded = true;
+	for (int i = 0; i < 30 && stair_pos.x >= 1.50f; i++)
+	{
+		PhysicsMoveResult r = SimulatePlayerMoveInWorld(stair_world,
+			stair_pos, stair_vel, walk, stair_grounded, false, 1.0f / 30.0f);
+		stair_pos = r.position;
+		stair_vel = r.velocity;
+		stair_grounded = r.grounded;
+	}
+	walk.Set(InputBit::jump, true);
+	PhysicsMoveResult stair_jump = SimulatePlayerMoveInWorld(stair_world,
+		stair_pos, stair_vel, walk, stair_grounded, false, 1.0f / 30.0f);
+	t.Check(stair_grounded && stair_jump.velocity.y > 0.0f
+		&& !stair_jump.grounded,
+		"player can jump while walking down stairs");
+	walk.Set(InputBit::jump, false);
+
+	// A 40 cm drop exceeds the old terrain-only 35 cm snap. Downward steps up
+	// to the character's 45 cm step height should follow the same contact
+	// path as the climbing phase, without a tick of air in between.
+	PhysicsWorld ledge_world;
+	ledge_world.AddBox(AABB(Vec3f(0.0f, -1.0f, -2.0f),
+		Vec3f(2.0f, 1.4f, 2.0f)), PHYS_LAYER_WORLD);
+	ledge_world.AddBox(AABB(Vec3f(-2.0f, -1.0f, -2.0f),
+		Vec3f(0.0f, 1.0f, 2.0f)), PHYS_LAYER_WORLD);
+	Vec3f ledge_pos(1.2f, 1.4f + 0.85f, 0.0f);
+	Vec3f ledge_vel;
+	bool ledge_grounded = true;
+	bool ledge_stayed_grounded = true;
+	bool ledge_dropped = false;
+	for (int i = 0; i < 60; i++)
+	{
+		PhysicsMoveResult r = SimulatePlayerMoveInWorld(ledge_world,
+			ledge_pos, ledge_vel, walk, ledge_grounded, false, 1.0f / 30.0f);
+		ledge_pos = r.position;
+		ledge_vel = r.velocity;
+		ledge_grounded = r.grounded;
+		if (!ledge_grounded) ledge_stayed_grounded = false;
+		if (ledge_pos.x < -0.45f)
+		{
+			ledge_dropped = true;
+			break;
+		}
+	}
+	t.Check(ledge_stayed_grounded && ledge_dropped && ledge_grounded
+		&& Maths::Abs(ledge_pos.y - 1.85f) < 0.03f,
+		"walking down a step within step height keeps ground contact");
+
+	// Sloped hull ground must follow the same contract, including an accurate
+	// floor normal. A snap used to leave the default vertical normal in place.
+	{
+		PhysicsWorld slope_world;
+		Vec3f[] slope_verts = {
+			Vec3f(0, 0, -2), Vec3f(0, 0, 2), Vec3f(4, 2, -2),
+			Vec3f(4, 2, 2), Vec3f(0, 0, -2), Vec3f(4, 2, -2),
+			Vec3f(0, 0, 2), Vec3f(4, 2, 2)
+		};
+		Vec3f[] slope_normals = {
+			Vec3f(0, -1, 0), Vec3f(-0.4472f, 0.8944f, 0),
+			Vec3f(-1, 0, 0), Vec3f(1, 0, 0),
+			Vec3f(0, 0, 1), Vec3f(0, 0, -1)
+		};
+		float[] slope_offsets = { 0, 0, 0, 4, 2, 2 };
+		slope_world.AddHull(slope_verts, slope_normals, slope_offsets,
+			PHYS_LAYER_WORLD);
+		Vec3f slope_pos(3.0f, 5.0f, 0.0f);
+		Vec3f slope_vel;
+		bool slope_grounded = false;
+		for (int i = 0; i < 60; i++)
+		{
+			slope_vel.x = 0.0f;
+			slope_vel.y -= 25.0f / 30.0f;
+			PhysicsMoveResult r = slope_world.MoveActor(slope_pos, slope_vel,
+				Vec3f(0.35f, 0.85f, 0.35f), 1.0f / 30.0f,
+				PHYS_LAYER_WORLD, slope_grounded);
+			slope_pos = r.position;
+			slope_vel = r.velocity;
+			slope_grounded = r.grounded;
+		}
+		bool slope_stayed_grounded = slope_grounded;
+		Vec3f slope_normal;
+		for (int i = 0; i < 16; i++)
+		{
+			slope_vel.x = -2.0f;
+			slope_vel.y -= 25.0f / 30.0f;
+			PhysicsMoveResult r = slope_world.MoveActor(slope_pos, slope_vel,
+				Vec3f(0.35f, 0.85f, 0.35f), 1.0f / 30.0f,
+				PHYS_LAYER_WORLD, slope_grounded);
+			slope_pos = r.position;
+			slope_vel = r.velocity;
+			slope_grounded = r.grounded;
+			slope_normal = r.ground_normal;
+			if (!slope_grounded) slope_stayed_grounded = false;
+		}
+		t.Check(slope_stayed_grounded && slope_pos.x < 2.4f
+			&& slope_normal.y > 0.85f && slope_normal.y < 0.95f,
+			"walking down a hull slope keeps contact and its floor normal");
+	}
+	// Validating ground support by probing upward would hit a very low ceiling
+	// and clear a real floor contact. That skipped adhesion for a freshly
+	// landed actor whose previous tick was not grounded.
+	PhysicsWorld tight_world;
+	tight_world.AddBox(AABB(Vec3f(-2.0f, -1.0f, -2.0f),
+		Vec3f(2.0f, 0.0f, 2.0f)), PHYS_LAYER_WORLD);
+	tight_world.AddBox(AABB(Vec3f(-2.0f, 1.7012f, -2.0f),
+		Vec3f(2.0f, 2.0f, 2.0f)), PHYS_LAYER_WORLD);
+	PhysicsMoveResult tight = tight_world.MoveActor(
+		Vec3f(0.0f, 0.851f, 0.0f), Vec3f(0.0f, -0.1f, 0.0f),
+		Vec3f(0.35f, 0.85f, 0.35f), 1.0f / 30.0f,
+		PHYS_LAYER_WORLD, false);
+	t.Check(tight.grounded && tight.position.y < 0.86f,
+		"ground support validation is not confused by a tight ceiling");
 }
 
 void RunTerrainWalkFuzzSelfTests(SelfTestRunner@ t)

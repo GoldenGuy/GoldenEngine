@@ -17,10 +17,14 @@ const u16 PHYS_LAYER_ALL     = 0xFFFF;
 // walkable: gravity will not make a character slide down them.
 const float PHYS_WALKABLE_SLOPE_DEGREES = 40.0f;
 const float PHYS_WALKABLE_SLOPE_COS = 0.76604444f; // cos(40 degrees)
-// Terrain is continuous, so grounded actors may follow a downhill surface
-// even when gravity alone would leave them a few centimetres above it. The
-// caller supplies the previous tick's contact state via was_grounded.
-const float PHYS_TERRAIN_SNAP_DOWN = 0.35f;
+// A grounded actor should follow a downhill surface instead of briefly going
+// airborne whenever gravity's free-fall step is shallower than the slope.
+// The caller supplies the previous tick's contact state via was_grounded.
+// Character movement also uses its step height as the follow distance so
+// descending stairs keep the same contact.
+const float PHYS_GROUND_SNAP_DOWN = 0.35f;
+// Kept for source compatibility with callers that used the terrain-only name.
+const float PHYS_TERRAIN_SNAP_DOWN = PHYS_GROUND_SNAP_DOWN;
 const float PHYS_TERRAIN_MAX_CLIMB = 0.5f;
 
 class PhysicsBox
@@ -2464,7 +2468,7 @@ class PhysicsWorld
 	// the remaining motion slides along the contact plane.
 	PhysicsMoveResult MoveActor(Vec3f position, Vec3f velocity,
 		Vec3f half_extents, float dt, u16 layer_mask = PHYS_LAYER_ALL,
-		bool was_grounded = false)
+		bool was_grounded = false, float ground_snap = PHYS_GROUND_SNAP_DOWN)
 	{
 		PhysicsMoveResult result;
 		result.position = position;
@@ -2538,9 +2542,12 @@ class PhysicsWorld
 			}
 		}
 
-		// Terrain adhesion is a grounded-only convenience. Do it with the same
+		// Ground adhesion is a grounded-only convenience. Do it with the same
 		// geometric sweep as everything else: never lift the actor and never
-		// use a centre-column height to teleport it horizontally.
+		// use a centre-column height to teleport it horizontally. This applies
+		// to boxes, convex hulls, terrain and the world floor alike; limiting
+		// it to terrain made walking down steps and multi-hull slopes go
+		// briefly airborne between supports.
 		// A caller with no velocity can still ask whether it is standing on a
 		// surface. Probe a millimetre either side of the resting height; this
 		// preserves the previous mover's contact result without moving the box.
@@ -2562,22 +2569,49 @@ class PhysicsWorld
 				result.velocity.y = 0.0f;
 			}
 		}
-		if (was_grounded && !result.grounded && result.velocity.y <= 0.0f)
+		// A walkable hit can occur early in the tick, after which the remaining
+		// motion carries the actor off the edge while it is already marked
+		// grounded. Recheck that the support still exists under the final
+		// position before allowing that stale contact to suppress adhesion.
+		// Probe from the final position itself rather than lifting it: a raised
+		// probe can touch a low ceiling and mistake that for loss of support.
+		if (result.grounded)
+		{
+			const float support_probe = 0.0011f;
+			float support_t;
+			Vec3f support_normal;
+			int support_kind;
+			int support_id;
+			if (!SweepStatic(result.position,
+				Vec3f(0.0f, -support_probe * 2.0f, 0.0f), half_extents,
+				layer_mask, support_t, support_normal, support_kind, support_id)
+				|| support_normal.y < PHYS_WALKABLE_SLOPE_COS)
+			{
+				result.grounded = false;
+				result.ground_normal = Vec3f(0.0f, 1.0f, 0.0f);
+			}
+		}
+		if (ground_snap > 0.0f && was_grounded && !result.grounded
+			&& result.velocity.y <= 0.0f)
 		{
 			float snap_t;
 			Vec3f snap_normal;
 			int snap_kind;
 			int snap_id;
-			if (SweepStatic(result.position, Vec3f(0.0f, -PHYS_TERRAIN_SNAP_DOWN, 0.0f),
+			if (SweepStatic(result.position, Vec3f(0.0f, -ground_snap, 0.0f),
 				half_extents, layer_mask, snap_t, snap_normal,
-				snap_kind, snap_id) && snap_kind == 3)
+				snap_kind, snap_id)
+				&& snap_normal.y >= PHYS_WALKABLE_SLOPE_COS)
 			{
-				result.position += Vec3f(0.0f, -PHYS_TERRAIN_SNAP_DOWN * snap_t, 0.0f)
+				result.position += Vec3f(0.0f, -ground_snap * snap_t, 0.0f)
 					+ snap_normal * 0.0005f;
 				result.velocity.y = 0.0f;
 				result.grounded = true;
-				if (snap_normal.y > result.ground_normal.y)
-					result.ground_normal = snap_normal;
+				// The snap starts from an ungrounded result, so its contact
+				// normal is the only support normal for this tick. The default
+				// is vertical and would always win a comparison against a
+				// sloped normal, leaving callers with the wrong floor tangent.
+				result.ground_normal = snap_normal;
 			}
 		}
 		return result;
@@ -2589,8 +2623,10 @@ class PhysicsWorld
 		Vec3f half_extents, float dt, float step_height,
 		u16 layer_mask = PHYS_LAYER_ALL, bool was_grounded = false)
 	{
+		float ground_snap = PHYS_GROUND_SNAP_DOWN;
+		if (step_height > ground_snap) ground_snap = step_height;
 		PhysicsMoveResult result = MoveActor(position, velocity, half_extents,
-			dt, layer_mask, was_grounded);
+			dt, layer_mask, was_grounded, ground_snap);
 		if (step_height <= 0.0f || !result.grounded) return result;
 
 		float requested = Vec3f(velocity.x * dt, 0.0f, velocity.z * dt).Length();
