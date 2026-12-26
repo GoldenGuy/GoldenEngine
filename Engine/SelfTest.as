@@ -1887,4 +1887,64 @@ void RunRigidBodySelfTests(SelfTestRunner@ t)
 		&& Maths::Abs(above_aabb.position.y - 2.5f) < 0.05f
 		&& above_aabb.velocity.Length() < 0.15f,
 		"a rigid cube rests on a dynamic AABB without sinking it into the floor");
+
+	// The rigids must not acquire a tipping torque from the single point that
+	// used to represent a whole face against a dynamic AABB.
+	PhysicsWorld aabb_support_world;
+	aabb_support_world.AddBox(AABB(Vec3f(-8.0f, 0.0f, -8.0f),
+		Vec3f(8.0f, 1.0f, 8.0f)), PHYS_LAYER_WORLD);
+	PhysicsBody@ offset_support = aabb_support_world.AddBody(
+		Vec3f(0.0f, 1.5f, 0.0f), Vec3f(0.5f, 0.5f, 0.5f),
+		PHYS_LAYER_ACTOR, rigid_layers);
+	for (int i = 0; i < 30; i++)
+		aabb_support_world.Step(1.0f / 30.0f);
+	PhysicsRigidBody@ offset_top = aabb_support_world.AddRigidBody(
+		Vec3f(0.14f, 2.7f, 0.10f), Vec3f(0.5f, 0.5f, 0.5f),
+		QuatFromAngleAxis(0.18f, Vec3f(0.0f, 1.0f, 0.0f))
+			* QuatFromAngleAxis(0.08f, Vec3f(1.0f, 0.0f, 0.0f))
+			* QuatFromAngleAxis(0.05f, Vec3f(0.0f, 0.0f, 1.0f)), 1.0f,
+		PHYS_LAYER_ACTOR, rigid_layers);
+	for (int i = 0; i < 300; i++)
+		aabb_support_world.Step(1.0f / 30.0f);
+	Vec3f offset_top_up = offset_top.orientation.opMul(
+		Vec3f(0.0f, 1.0f, 0.0f));
+	t.Check(Maths::Abs(offset_top.position.x - 0.14f) < 0.08f
+		&& Maths::Abs(offset_top.position.z - 0.10f) < 0.08f
+		&& offset_top.position.y > 2.41f
+		&& offset_top_up.y > 0.985f
+		&& offset_top.angular_velocity.Length() < 0.08f
+		&& offset_top.velocity.Length() < 0.15f
+		&& Maths::Abs(offset_support.position.y - 1.5f) < 0.03f,
+		"an offset rigid cube stays upright on a dynamic AABB");
+
+	// The AABB does not rotate, so it must be held by the full support face
+	// instead of sliding away from the single contact below its centre.
+	PhysicsWorld rigid_support_world;
+	rigid_support_world.AddBox(AABB(Vec3f(-8.0f, 0.0f, -8.0f),
+		Vec3f(8.0f, 1.0f, 8.0f)), PHYS_LAYER_WORLD);
+	PhysicsRigidBody@ floor_rigid = rigid_support_world.AddRigidBody(
+		Vec3f(0.0f, 1.5f, 0.0f), Vec3f(0.5f, 0.5f, 0.5f),
+		Quaternion(0.0f, 0.0f, 0.0f, 1.0f), 1.0f,
+		PHYS_LAYER_ACTOR, rigid_layers);
+	for (int i = 0; i < 30; i++)
+		rigid_support_world.Step(1.0f / 30.0f);
+	floor_rigid.orientation = QuatFromAngleAxis(0.08f,
+		Vec3f(1.0f, 0.0f, 0.0f));
+	PhysicsBody@ supported_offset = rigid_support_world.AddBody(
+		Vec3f(0.12f, 2.535f, 0.08f), Vec3f(0.5f, 0.5f, 0.5f),
+		PHYS_LAYER_ACTOR, rigid_layers);
+	supported_offset.velocity = Vec3f(0.15f, 0.0f, 0.08f);
+	for (int i = 0; i < 300; i++)
+		rigid_support_world.Step(1.0f / 30.0f);
+	Vec3f floor_rigid_up = floor_rigid.orientation.opMul(
+		Vec3f(0.0f, 1.0f, 0.0f));
+	t.Check(Maths::Abs(supported_offset.position.x - 0.12f) < 0.08f
+		&& Maths::Abs(supported_offset.position.z - 0.08f) < 0.08f
+		&& Maths::Abs(supported_offset.position.y - 2.5f) < 0.06f
+		&& supported_offset.velocity.Length() < 0.15f
+		&& floor_rigid_up.y > 0.985f
+		&& floor_rigid.angular_velocity.Length() < 0.08f
+		&& Maths::Abs(floor_rigid.position.y - 1.5f) < 0.03f,
+		"an offset dynamic AABB stays supported by a rigid cube");
+
 }

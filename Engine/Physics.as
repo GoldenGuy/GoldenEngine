@@ -995,6 +995,11 @@ class PhysicsRigidConstraint
 {
 	PhysicsRigidBody@ body_a;
 	PhysicsRigidBody@ body_b;
+	// A dynamic AABB has no rotation, but otherwise participates in the same
+	// sequential-impulse solve as a rigid body. box_b_fixed marks the case
+	// where static geometry beneath it makes it an immovable support.
+	PhysicsBody@ box_b;
+	bool box_b_fixed = false;
 	Vec3f point;
 	Vec3f normal;
 	Vec3f tangent_1;
@@ -1710,12 +1715,7 @@ class PhysicsWorld
 				body.position += body.velocity * h;
 			}
 			if (needs_separation) RigidSeparateDeepPenetrations(this);
-			for (uint i = 0; i < rigid_bodies.size(); i++)
-			{
-				PhysicsRigidBody@ body = rigid_bodies[i];
-				if (body is null || !body.active || !body.dynamic) continue;
-				RigidInteractBodies(this, body);
-			}
+			RigidSeparateBodyContacts(this);
 		}
 	}
 
@@ -3709,17 +3709,26 @@ Vec3f RigidConstraintRelativeVelocity(PhysicsRigidConstraint@ constraint)
 		relative -= b.velocity
 			+ PhysCross(b.angular_velocity, constraint.offset_b);
 	}
+	else
+	{
+		PhysicsBody@ box = constraint.box_b;
+		if (box !is null && !constraint.box_b_fixed)
+			relative -= box.velocity;
+	}
 	return relative;
 }
 
 float RigidConstraintMass(PhysicsRigidBody@ a, PhysicsRigidBody@ b,
-	Vec3f ra, Vec3f rb, Vec3f direction)
+	PhysicsBody@ box_b, bool box_b_fixed, Vec3f ra, Vec3f rb,
+	Vec3f direction)
 {
 	float k = a.inv_mass + PhysDot(PhysCross(
 		RigidInverseInertia(a, PhysCross(ra, direction)), ra), direction);
 	if (b !is null)
 		k += b.inv_mass + PhysDot(PhysCross(
 			RigidInverseInertia(b, PhysCross(rb, direction)), rb), direction);
+	else if (box_b !is null && !box_b_fixed)
+		k += 1.0f;
 	return k > 0.000001f ? 1.0f / k : 0.0f;
 }
 
@@ -3752,41 +3761,68 @@ PhysicsRigidConstraint@ RigidMakeConstraint(PhysicsRigidBody@ body_a,
 	return constraint;
 }
 
+PhysicsRigidConstraint@ RigidMakeBoxConstraint(PhysicsRigidBody@ body_a,
+	PhysicsBody@ box_b, PhysicsRigidContact@ contact, bool box_b_fixed)
+{
+	PhysicsRigidConstraint@ constraint = PhysicsRigidConstraint();
+	@constraint.body_a = body_a;
+	@constraint.box_b = box_b;
+	constraint.box_b_fixed = box_b_fixed;
+	constraint.point = contact.point;
+	constraint.normal = contact.normal;
+	constraint.offset_a = contact.point - body_a.position;
+	constraint.offset_b = contact.point - box_b.position;
+	constraint.depth = contact.depth;
+	return constraint;
+}
+
 void RigidPrepareConstraint(PhysicsRigidConstraint@ constraint, float h)
 {
 	PhysicsRigidBody@ a = constraint.body_a;
 	PhysicsRigidBody@ b = constraint.body_b;
+	PhysicsBody@ box = constraint.box_b;
 	Vec3f ra = constraint.offset_a;
 	Vec3f rb = constraint.offset_b;
 	Vec3f normal = constraint.normal;
 	RigidConstraintTangents(normal, constraint.tangent_1,
 		constraint.tangent_2);
-	constraint.normal_mass = RigidConstraintMass(a, b, ra, rb, normal);
-	constraint.tangent_mass_1 = RigidConstraintMass(a, b, ra, rb,
-		constraint.tangent_1);
-	constraint.tangent_mass_2 = RigidConstraintMass(a, b, ra, rb,
-		constraint.tangent_2);
+	constraint.normal_mass = RigidConstraintMass(a, b, box,
+		constraint.box_b_fixed, ra, rb, normal);
+	constraint.tangent_mass_1 = RigidConstraintMass(a, b, box,
+		constraint.box_b_fixed, ra, rb, constraint.tangent_1);
+	constraint.tangent_mass_2 = RigidConstraintMass(a, b, box,
+		constraint.box_b_fixed, ra, rb, constraint.tangent_2);
 	constraint.normal_impulse = 0.0f;
 	constraint.tangent_impulse_1 = 0.0f;
 	constraint.tangent_impulse_2 = 0.0f;
-	constraint.friction = b is null ? a.friction
-		: Maths::Sqrt(a.friction * b.friction);
+	if (b !is null)
+		constraint.friction = Maths::Sqrt(a.friction * b.friction);
+	else if (box !is null)
+		constraint.friction = 0.55f;
+	else
+		constraint.friction = a.friction;
 
 	// Resolve overlap by projecting positions after the velocity solve. A
 	// velocity-level Baumgarte bias keeps feeding correction speed back into
 	// resting stacks, where it grows into a rocking motion.
 	float target = 0.0f;
 	float vn = PhysDot(RigidConstraintRelativeVelocity(constraint), normal);
-	float restitution = b is null ? a.restitution
-		: Maths::Max(a.restitution, b.restitution);
+	float restitution = a.restitution;
+	if (b !is null)
+		restitution = Maths::Max(a.restitution, b.restitution);
+	else if (box !is null)
+		restitution = 0.08f;
 	if (vn < -1.0f)
 		target = Maths::Max(target, -restitution * vn);
 	constraint.target_normal_velocity = Maths::Min(target, 8.0f);
 
 	if (normal.y > 0.55f)
 		a.grounded = true;
-	else if (normal.y < -0.55f && b !is null)
-		b.grounded = true;
+	else if (normal.y < -0.55f)
+	{
+		if (b !is null) b.grounded = true;
+		else if (box !is null) box.grounded = true;
+	}
 }
 
 void RigidApplyConstraintImpulse(PhysicsRigidConstraint@ constraint,
@@ -3803,6 +3839,9 @@ void RigidApplyConstraintImpulse(PhysicsRigidConstraint@ constraint,
 		b.angular_velocity -= RigidInverseInertia(b,
 			PhysCross(constraint.offset_b, impulse));
 	}
+	PhysicsBody@ box = constraint.box_b;
+	if (box !is null && !constraint.box_b_fixed)
+		box.velocity -= impulse;
 }
 
 // Reuse the accumulated impulse of the same contact from the preceding
@@ -3815,7 +3854,9 @@ void RigidWarmStartConstraint(PhysicsRigidConstraint@ constraint,
 	{
 		PhysicsRigidConstraint@ old = cache[i];
 		if (old.body_a !is constraint.body_a
-			|| old.body_b !is constraint.body_b)
+			|| old.body_b !is constraint.body_b
+			|| old.box_b !is constraint.box_b
+			|| old.box_b_fixed != constraint.box_b_fixed)
 			continue;
 		Vec3f offset = old.point - constraint.point;
 		if (offset.x * offset.x + offset.y * offset.y
@@ -3943,78 +3984,76 @@ void RigidSeparateDeepPenetrations(PhysicsWorld@ world)
 	}
 }
 
-void RigidInteractBodies(PhysicsWorld@ world, PhysicsRigidBody@ rigid)
+bool RigidBoxOnStaticSupport(PhysicsWorld@ world,
+	PhysicsRigidBody@ rigid, PhysicsBody@ box, Vec3f normal, float depth)
 {
-	for (uint i = 0; i < world.BodyCount(); i++)
+	if (normal.y > 0.55f && box.grounded) return true;
+	float share = rigid.inv_mass / (rigid.inv_mass + 1.0f);
+	float probe = depth * (1.0f - share) + 0.002f;
+	return world.OverlapsWorld(box.position - normal * probe,
+		box.half_extents, box.mask);
+}
+
+// The sequential-impulse solve is velocity-level, so an AABB resting on a
+// rigid body needs a position-only pass too. Keep the lower body planted and
+// move the upper one out; splitting a vertical correction pushes the support
+// into the floor and is what previously made the AABB sink.
+void RigidSeparateBodyContacts(PhysicsWorld@ world)
+{
+	const float leave = 0.00005f;
+	for (int pass = 0; pass < 4; pass++)
 	{
-		PhysicsBody@ other = world.GetBody(i);
-		if (other is null || !other.active || !other.dynamic
-			|| (other.layer & rigid.mask) == 0
-			|| (rigid.layer & other.mask) == 0)
-			continue;
-		Vec3f normal;
-		float depth;
-		if (!RigidObbBoxOverlap(rigid, other.GetBounds(), normal, depth))
-			continue;
-		if (depth < 0.0001f) continue;
-		float share = rigid.inv_mass / (rigid.inv_mass + 1.0f);
-		Vec3f other_shift = normal * (depth * (1.0f - share));
-		// If the AABB is backed by static geometry, it is effectively a fixed
-		// support for this contact. Splitting the correction would push it
-		// into the floor on every substep and ratchet it through the ground.
-		bool other_blocked = world.OverlapsWorld(other.position - other_shift,
-			other.half_extents, other.mask);
-		// Both bodies are unit mass. Treat the AABB body as a non-rotating
-		// rigid body, so momentum and angular impulse transfer both ways
-		// unless its support against the static world makes it immovable.
-		Vec3f r = rigid.position - normal
-			* (rigid.half_extents.x * 0.65f) - rigid.position;
-		Vec3f vp = rigid.velocity + PhysCross(rigid.angular_velocity, r);
-		Vec3f relative_velocity = other_blocked ? vp : vp - other.velocity;
-		float vn = PhysDot(relative_velocity, normal);
-		if (vn < 0.0f)
+		bool changed = false;
+		for (uint i = 0; i < world.RigidBodyCount(); i++)
 		{
-			Vec3f rn = PhysCross(r, normal);
-			Vec3f angular = RigidInverseInertia(rigid, rn);
-			float denominator = rigid.inv_mass
-				+ (other_blocked ? 0.0f : 1.0f)
-				+ PhysDot(PhysCross(angular, r), normal);
-			float restitution = vn < -1.0f ? 0.08f : 0.0f;
-			float j = -(1.0f + restitution) * vn / denominator;
-			RigidApplyImpulse(rigid, normal * j, r);
-			if (!other_blocked) other.velocity -= normal * j;
-			Vec3f vp2 = rigid.velocity
-				+ PhysCross(rigid.angular_velocity, r);
-			Vec3f relative2 = other_blocked ? vp2 : vp2 - other.velocity;
-			Vec3f tangent = relative2
-				- normal * PhysDot(relative2, normal);
-			float tl = tangent.Length();
-			if (tl > 0.00001f)
+			PhysicsRigidBody@ rigid = world.GetRigidBody(i);
+			if (rigid is null || !rigid.active || !rigid.dynamic) continue;
+			for (uint j = 0; j < world.BodyCount(); j++)
 			{
-				tangent *= 1.0f / tl;
-				float jt = -PhysDot(relative2, tangent) / denominator;
-				float limit = 0.55f * j;
-				jt = Maths::Max(-limit, Maths::Min(limit, jt));
-				RigidApplyImpulse(rigid, tangent * jt, r);
-				if (!other_blocked) other.velocity -= tangent * jt;
+				PhysicsBody@ other = world.GetBody(j);
+				if (other is null || !other.active || !other.dynamic
+					|| (other.layer & rigid.mask) == 0
+					|| (rigid.layer & other.mask) == 0)
+					continue;
+				Vec3f normal;
+				float depth;
+				if (!RigidObbBoxOverlap(rigid, other.GetBounds(),
+					normal, depth))
+					continue;
+				if (depth <= leave) continue;
+				if (normal.y > 0.55f)
+				{
+					rigid.position += normal * depth;
+					changed = true;
+				}
+				else if (normal.y < -0.55f)
+				{
+					Vec3f shift = normal * -depth;
+					if (!world.OverlapsWorld(other.position + shift,
+						other.half_extents, other.mask))
+					{
+						other.position += shift;
+						changed = true;
+					}
+				}
+				else if (RigidBoxOnStaticSupport(world, rigid, other,
+					normal, depth))
+				{
+					rigid.position += normal * depth;
+					changed = true;
+				}
+				else
+				{
+					float share = rigid.inv_mass
+						/ (rigid.inv_mass + 1.0f);
+					rigid.position += normal * (depth * share);
+					other.position -= normal
+						* (depth * (1.0f - share));
+					changed = true;
+				}
 			}
 		}
-		if (other_blocked)
-		{
-			// Step floors the AABB position but not its downward velocity. The
-			// rigid contact above is against the fixed support, so discard that
-			// velocity here as well or gravity would accumulate it every tick.
-			float other_normal_speed = PhysDot(other.velocity, normal);
-			if (other_normal_speed < 0.0f)
-				other.velocity -= normal * other_normal_speed;
-			rigid.position += normal * depth;
-		}
-		else
-		{
-			rigid.position += other_shift;
-			other.position -= other_shift;
-		}
-		rigid.grounded = rigid.grounded || normal.y > 0.55f;
+		if (!changed) break;
 	}
 }
 
@@ -4282,6 +4321,32 @@ PhysicsRigidConstraint@[] RigidCollectConstraints(PhysicsWorld@ world)
 		for (uint k = 0; k < contacts.size(); k++)
 			constraints.insertLast(RigidMakeConstraint(body, null,
 				contacts[k]));
+		for (uint j = 0; j < world.BodyCount(); j++)
+		{
+			PhysicsBody@ other = world.GetBody(j);
+			if (other is null || !other.active || !other.dynamic
+				|| (other.layer & body.mask) == 0
+				|| (body.layer & other.mask) == 0)
+				continue;
+			Vec3f normal;
+			float depth;
+			if (!RigidObbBoxOverlap(body, other.GetBounds(), normal,
+				depth))
+				continue;
+			// Keep zero-depth touching contacts. Position correction leaves
+			// the faces just touching; dropping that contact lets gravity
+			// integrate through the face before the next collection and makes
+			// the support pass chase the body forever.
+			PhysicsRigidContact@[] box_contacts =
+				RigidAppendObbBoxContacts(body, other.GetBounds(),
+					normal, depth);
+			if (box_contacts.size() == 0) continue;
+			bool fixed_b = RigidBoxOnStaticSupport(world, body, other,
+				normal, depth);
+			for (uint k = 0; k < box_contacts.size(); k++)
+				constraints.insertLast(RigidMakeBoxConstraint(body, other,
+					box_contacts[k], fixed_b));
+		}
 	}
 	for (uint i = 0; i < world.RigidBodyCount(); i++)
 	{
