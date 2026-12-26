@@ -1693,4 +1693,39 @@ void RunRigidBodySelfTests(SelfTestRunner@ t)
 		&& test_cube.position.x < 4.0f
 		&& pusher.position.x < test_cube.position.x - 0.9f,
 		"a rigid cube pushes an AABB test cube and stays behind it");
+
+	// Regression: a symmetric stack must not rock on sequentially solved face
+	// corners, and the bottom pair reaction must not push its base through
+	// the floor. Eight layers also cover support propagation up the stack.
+	PhysicsWorld stack_world;
+	stack_world.AddBox(AABB(Vec3f(-8.0f, 0.0f, -8.0f),
+		Vec3f(8.0f, 1.0f, 8.0f)), PHYS_LAYER_WORLD);
+	u16 rigid_layers = PHYS_LAYER_WORLD | PHYS_LAYER_ACTOR;
+	PhysicsRigidBody@[] stack_boxes;
+	// Insert upper boxes first so support must propagate independently of
+	// body creation order rather than relying on bottom-up iteration.
+	for (int i = 7; i >= 0; i--)
+	{
+		PhysicsRigidBody@ stacked = stack_world.AddRigidBody(
+			Vec3f(0.0f, 1.5f + float(i), 0.0f),
+			Vec3f(0.5f, 0.5f, 0.5f),
+			Quaternion(0.0f, 0.0f, 0.0f, 1.0f), 1.0f,
+			PHYS_LAYER_ACTOR, rigid_layers);
+		stack_boxes.insertLast(stacked);
+	}
+	for (int i = 0; i < 120; i++)
+		stack_world.Step(1.0f / 30.0f);
+	bool stack_ok = true;
+	Vec3f stack_up(0.0f, 1.0f, 0.0f);
+	for (uint i = 0; i < stack_boxes.size(); i++)
+	{
+		PhysicsRigidBody@ box = stack_boxes[i];
+		if (Maths::Abs(box.position.y - (1.5f + float(7 - int(i)))) >= 0.06f
+			|| Maths::Abs(box.position.x) >= 0.1f
+			|| box.velocity.Length() >= 0.15f
+			|| Maths::Abs(box.orientation.opMul(stack_up).y) < 0.999f)
+			stack_ok = false;
+	}
+	t.Check(stack_ok,
+		"an eight-box rigid stack stays upright on a static floor");
 }

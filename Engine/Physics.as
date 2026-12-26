@@ -1577,19 +1577,27 @@ class PhysicsWorld
 			for (int s = 0; s < substeps; s++)
 				RigidBodySubstep(this, body, h);
 		}
-		for (uint i = 0; i < rigid_bodies.size(); i++)
+		// Sweep all pairs repeatedly. Repeating only one pair in place lets a
+		// lower contact lift its neighbour after that neighbour's contacts
+		// already ran, so support would take another tick to reach the top.
+		for (int iteration = 0; iteration < 12; iteration++)
 		{
-			PhysicsRigidBody@ a = rigid_bodies[i];
-			if (a is null || !a.active || !a.dynamic) continue;
-			for (uint j = i + 1; j < rigid_bodies.size(); j++)
+			bool contact_solved = false;
+			for (uint i = 0; i < rigid_bodies.size(); i++)
 			{
-				PhysicsRigidBody@ b = rigid_bodies[j];
-				if (b is null || !b.active || !b.dynamic
-					|| (a.layer & b.mask) == 0
-					|| (b.layer & a.mask) == 0) continue;
-				for (int iteration = 0; iteration < 3; iteration++)
-					RigidSolveRigidPair(a, b);
+				PhysicsRigidBody@ a = rigid_bodies[i];
+				if (a is null || !a.active || !a.dynamic) continue;
+				for (uint j = i + 1; j < rigid_bodies.size(); j++)
+				{
+					PhysicsRigidBody@ b = rigid_bodies[j];
+					if (b is null || !b.active || !b.dynamic
+						|| (a.layer & b.mask) == 0
+						|| (b.layer & a.mask) == 0) continue;
+					if (RigidSolveRigidPair(a, b))
+						contact_solved = true;
+				}
 			}
+			if (!contact_solved) break;
 		}
 	}
 
@@ -3361,12 +3369,49 @@ bool RigidObbObbOverlap(PhysicsRigidBody@ a, PhysicsRigidBody@ b,
 	return true;
 }
 
-void RigidSolveRigidPair(PhysicsRigidBody@ a, PhysicsRigidBody@ b)
+bool RigidSolveRigidPair(PhysicsRigidBody@ a, PhysicsRigidBody@ b)
 {
 	Vec3f normal;
 	float depth;
-	if (!RigidObbObbOverlap(a, b, normal, depth)) return;
-	if (depth < 0.00005f) return;
+	if (!RigidObbObbOverlap(a, b, normal, depth)) return false;
+	if (depth < 0.00005f) return false;
+	Vec3f up(0.0f, 1.0f, 0.0f);
+	float upright_a = a.orientation.opMul(up).y;
+	float upright_b = b.orientation.opMul(up).y;
+	if (Maths::Abs(upright_a) > 0.995f && Maths::Abs(upright_b) > 0.995f
+		&& Maths::Abs(normal.y) > 0.55f)
+	{
+		// Upright boxes stack as one-way support: lift only the upper box and
+		// match its vertical velocity to the lower one while they are closing.
+		// Splitting the depth between both boxes pushes the bottom one through
+		// the floor.
+		PhysicsRigidBody@ top = normal.y > 0.0f ? a : b;
+		PhysicsRigidBody@ bottom = normal.y > 0.0f ? b : a;
+		top.position.y += depth;
+		float approach_speed = bottom.velocity.y - top.velocity.y;
+		if (approach_speed > 0.0f)
+			top.velocity.y = bottom.velocity.y;
+		// Carry tangential friction through the centre of the face as well.
+		// A corner friction impulse would rock a flush stack even though the
+		// normal reaction is handled centrally.
+		Vec3f relative = a.velocity - b.velocity;
+		Vec3f tangent = relative - normal * PhysDot(relative, normal);
+		float tangent_len = tangent.Length();
+		float inv_total = a.inv_mass + b.inv_mass;
+		if (approach_speed > 0.0f && tangent_len > 0.00001f
+			&& inv_total > 0.000001f && top.inv_mass > 0.000001f)
+		{
+			tangent *= 1.0f / tangent_len;
+			float jt = -tangent_len / inv_total;
+			float max_friction = Maths::Sqrt(a.friction * b.friction)
+				* approach_speed / top.inv_mass;
+			jt = Maths::Max(-max_friction, jt);
+			a.velocity += tangent * (jt * a.inv_mass);
+			b.velocity -= tangent * (jt * b.inv_mass);
+		}
+		top.grounded = true;
+		return true;
+	}
 	Vec3f[] ca = RigidBodyCorners(a);
 	Quaternion invb = b.orientation.Inverse();
 	Vec3f point;
@@ -3415,6 +3460,7 @@ void RigidSolveRigidPair(PhysicsRigidBody@ a, PhysicsRigidBody@ b)
 		a.position += normal * (depth * a.inv_mass / total);
 		b.position -= normal * (depth * b.inv_mass / total);
 	}
+	return true;
 }
 
 void RigidBodySubstep(PhysicsWorld@ world, PhysicsRigidBody@ body, float h)
