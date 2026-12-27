@@ -29,7 +29,7 @@ void ResolveProjectileHits(EntityManager@ entities)
 		if (projectile is null || projectile.dead) continue;
 
 		PlayerEntity@ best_target;
-		TestCubeEntity@ best_cube;
+		PhysicsBody@ best_push_body;
 		float best_t = 2.0f;
 		bool hit_world = false;
 		if (projectile.world_hit)
@@ -56,33 +56,33 @@ void ResolveProjectileHits(EntityManager@ entities)
 			if (t >= best_t) continue;
 			best_t = t;
 			@best_target = target;
-			@best_cube = null;
+			@best_push_body = null;
 		}
 
 		for (uint j = 0; j < all.size(); j++)
 		{
-			TestCubeEntity@ cube = cast<TestCubeEntity>(all[j]);
-			if (cube is null || cube.body is null || !cube.body.active
-				|| cube.carried_by.Get() != GE_NULL_ID) continue;
-			float t = 0.0f;
-			Vec3f normal;
-			if (!RayAABB(projectile.prev_position, projectile.GetPosition(),
-				cube.body.GetBounds(), t, normal)) continue;
+			Pushable@ pushable = cast<Pushable>(all[j]);
+			if (pushable is null) continue;
+			PhysicsBody@ target_body = pushable.GetPushBody();
+			if (!CanPushPhysicsBody(target_body)) continue;
+			float t = 2.0f;
+			if (!RaycastPushableBody(target_body, projectile.prev_position,
+				projectile.GetPosition(), t)) continue;
 			if (t >= best_t) continue;
 			best_t = t;
-			@best_cube = cube;
+			@best_push_body = target_body;
 			@best_target = null;
 		}
 
-		if (best_target is null && best_cube is null)
+		if (best_target is null && best_push_body is null)
 		{
 			if (hit_world) projectile.dead = true;
 			continue;
 		}
 
 		projectile.dead = true;
-		if (best_cube !is null)
-			PushTestCube(best_cube, projectile.velocity);
+		if (best_push_body !is null)
+			PushPhysicsBody(best_push_body, projectile.velocity);
 		else
 			DamagePlayer(entities, best_target, PLAYER_HIT_DAMAGE,
 				projectile.owner_netid);

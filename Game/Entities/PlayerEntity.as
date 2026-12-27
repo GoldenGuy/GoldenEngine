@@ -28,6 +28,13 @@ const float PLAYER_HITBOX_CENTER_OFFSET = (PLAYER_HITBOX_TOP + PLAYER_HITBOX_BOT
 const float PLAYER_HITBOX_HALF_HEIGHT = (PLAYER_HITBOX_TOP - PLAYER_HITBOX_BOTTOM) * 0.5f;
 // First-person camera and carried objects follow the rendered head position.
 const float PLAYER_EYE_HEIGHT = PLAYER_HEAD_CENTER_HEIGHT;
+// Pickup is owned by the player and works with any Pickupable entity's body.
+const float PLAYER_PICKUP_RANGE = 3.5f;
+const float PLAYER_PICKUP_CARRY_DISTANCE = 1.65f;
+const float PLAYER_PICKUP_MIN_CARRY_DISTANCE = 0.55f;
+const float PLAYER_PICKUP_CLEARANCE_MARGIN = 0.05f;
+const float PLAYER_PICKUP_MAX_SPEED = 24.0f;
+const int PLAYER_PICKUP_CLEARANCE_STEPS = 10;
 
 Vec3f PlayerEyePosition(Vec3f position)
 {
@@ -151,13 +158,18 @@ class PlayerEntity : Entity
 	bool prev_interact = false;
 	bool jump_was_held = false;
 	bool fire_pressed = false; // one-tick edge, consumed by DemoGame
-	bool interact_pressed = false; // one-tick edge, consumed by test-cube pickup
+	bool interact_pressed = false; // one-tick edge, consumed by player pickup
 	float respawn_timer = 0.0f; // server only
 	float view_bob_phase = 0.0f;
 	float view_bob_step = 0.0f;
 	float view_bob_blend = 0.0f;
 	float strafe_roll = 0.0f;
 	bool local_third_person = false;
+	// Server-authoritative carry state. Pickupable is only a tag: the player
+	// finds the target, owns it, follows the aim ray and releases it.
+	Entity@ carried_entity;
+	Pickupable@ carried_pickup;
+	Vec3f carried_half_extents;
 
 	PlayerEntity()
 	{
@@ -220,6 +232,284 @@ class PlayerEntity : Entity
 		float bob = view_bob_blend * 0.045f;
 		return Vec3f(Maths::Cos(phase) * bob * 0.7f,
 			Maths::Sin(phase * 2.0f) * bob, 0.0f);
+	}
+
+	bool IsCarryingEntity(Entity@ entity) const
+	{
+		return entity !is null && carried_entity is entity;
+	}
+
+	bool IsCarryingPickup(Pickupable@ pickup) const
+	{
+		return pickup !is null && carried_pickup is pickup;
+	}
+
+	bool IsPickupHeldByAnyPlayer(EntityManager@ entities, Entity@ candidate) const
+	{
+		if (entities is null || candidate is null) return false;
+		Entity@[]@ all = entities.GetAll();
+		for (uint i = 0; i < all.size(); i++)
+		{
+			PlayerEntity@ player = cast<PlayerEntity>(all[i]);
+			if (player !is null && player.IsCarryingEntity(candidate))
+				return true;
+		}
+		return false;
+	}
+
+	Entity@ FindPickupCandidate(EntityManager@ entities, PhysicsWorld@ physics)
+	{
+		if (entities is null || physics is null) return null;
+		Vec3f origin = PlayerEyePosition(GetPosition());
+		Vec3f direction = PlayerAimDirection(GetRotation());
+		Vec3f end = origin + direction * PLAYER_PICKUP_RANGE;
+
+		Entity@ best;
+		float best_t = 2.0f;
+		Entity@[]@ all = entities.GetAll();
+		for (uint i = 0; i < all.size(); i++)
+		{
+			Entity@ entity = all[i];
+			if (entity is null || entity.dead) continue;
+			Pickupable@ pickup = cast<Pickupable>(entity);
+			if (pickup is null) continue;
+			PhysicsBody@ body = pickup.GetPickupBody();
+			if (body is null || !body.IsValid() || !body.IsEnabled()
+				|| !body.IsDynamic())
+				continue;
+			if (IsPickupHeldByAnyPlayer(entities, entity)) continue;
+			float t = 0.0f;
+			Vec3f normal;
+			if (!RayAABB(origin, end, body.GetBounds(), t, normal)) continue;
+			if (t < best_t)
+			{
+				best_t = t;
+				@best = entity;
+			}
+		}
+		if (best is null) return null;
+
+		// World geometry blocks the aim ray, including terrain between the
+		// player and the nearest pickupable body.
+		PhysicsHit@ wall = physics.Raycast(origin, end, PHYS_LAYER_WORLD);
+		if (wall !is null && wall.hit
+			&& wall.t <= best_t + 0.00001f)
+			return null;
+		return best;
+	}
+
+	bool FindPickupCarryPosition(PhysicsWorld@ physics, Vec3f half_extents,
+		Vec3f&out position)
+	{
+		if (physics is null) return false;
+		Vec3f forward = PlayerAimDirection(GetRotation());
+		Vec3f origin = PlayerEyePosition(GetPosition());
+		float distance = PLAYER_PICKUP_CARRY_DISTANCE;
+		float body_extent = Maths::Max(half_extents.x,
+			Maths::Max(half_extents.y, half_extents.z));
+		PhysicsHit@ wall = physics.Raycast(origin,
+			origin + forward * distance, PHYS_LAYER_WORLD);
+		if (wall !is null && wall.hit)
+			distance = Maths::Max(PLAYER_PICKUP_MIN_CARRY_DISTANCE,
+				wall.distance - body_extent
+					- PLAYER_PICKUP_CLEARANCE_MARGIN);
+
+		position = origin + forward * distance;
+		if (!physics.OverlapsWorld(position, half_extents, PHYS_LAYER_WORLD))
+			return true;
+
+		// Looking at the floor can put the nominal carry point inside it.
+		// Retreat along the view ray to the nearest clear point rather than
+		// snapping the object back to the player's center.
+		float clear = Maths::Min(distance, PLAYER_PICKUP_MIN_CARRY_DISTANCE);
+		if (!physics.OverlapsWorld(origin + forward * clear,
+			half_extents, PHYS_LAYER_WORLD))
+		{
+			float blocked = distance;
+			for (int i = 0; i < PLAYER_PICKUP_CLEARANCE_STEPS; i++)
+			{
+				float middle = (clear + blocked) * 0.5f;
+				if (physics.OverlapsWorld(origin + forward * middle,
+					half_extents, PHYS_LAYER_WORLD))
+					blocked = middle;
+				else
+					clear = middle;
+			}
+			position = origin + forward * clear;
+			return true;
+		}
+		// Staying at the player's feet would embed the object in the floor.
+		// Callers drop it at its previous valid position instead.
+		position = Vec3f(0.0f, 0.0f, 0.0f);
+		return false;
+	}
+
+	bool MoveCarriedBody(PhysicsWorld@ physics, bool track_velocity)
+	{
+		if (physics is null || carried_pickup is null) return false;
+		PhysicsBody@ body = carried_pickup.GetPickupBody();
+		if (body is null || !body.IsValid()) return false;
+		Vec3f next;
+		if (!FindPickupCarryPosition(physics, carried_half_extents, next))
+			return false;
+		if (track_velocity)
+		{
+			Vec3f tracked = (next - body.position)
+				* float(getTicksASecond());
+			float speed = tracked.Length();
+			if (speed > PLAYER_PICKUP_MAX_SPEED)
+				tracked *= PLAYER_PICKUP_MAX_SPEED / speed;
+			body.SetLinearVelocity(tracked);
+		}
+		else
+		{
+			body.SetLinearVelocity(Vec3f(0.0f, 0.0f, 0.0f));
+		}
+		body.SetAngularVelocity(Vec3f(0.0f, 0.0f, 0.0f));
+		body.SetGrounded(false);
+		body.SetPosition(next);
+		if (carried_entity !is null) carried_entity.SetPosition(next);
+		return true;
+	}
+
+	void ClearCarriedReference()
+	{
+		@carried_entity = null;
+		@carried_pickup = null;
+		carried_half_extents = Vec3f(0.0f, 0.0f, 0.0f);
+	}
+
+	void AbandonPickup(PhysicsWorld@ physics)
+	{
+		PhysicsBody@ body = carried_pickup !is null
+			? carried_pickup.GetPickupBody() : null;
+		if (physics !is null && body !is null && body.IsValid())
+			physics.DestroyBody(body);
+		ClearCarriedReference();
+	}
+
+	bool TryPickUp(EntityManager@ entities, PhysicsWorld@ physics)
+	{
+		if (carried_entity !is null || carried_pickup !is null
+			|| !alive.Get() || entities is null || physics is null)
+			return false;
+		Entity@ target = FindPickupCandidate(entities, physics);
+		if (target is null) return false;
+		Pickupable@ pickup = cast<Pickupable>(target);
+		if (pickup is null) return false;
+		PhysicsBody@ body = pickup.GetPickupBody();
+		if (body is null || !body.IsValid()) return false;
+
+		AABB bounds = body.GetBounds();
+		Vec3f half_extents = (bounds.max - bounds.min) * 0.5f;
+		if (half_extents.SquaredLength() < 0.000001f)
+			half_extents = body.half_extents;
+		Vec3f carry_position;
+		if (!FindPickupCarryPosition(physics, half_extents, carry_position))
+			return false;
+
+		@carried_entity = target;
+		@carried_pickup = pickup;
+		carried_half_extents = half_extents;
+		body.SetSimulationEnabled(false);
+		body.SetGrounded(false);
+		if (!MoveCarriedBody(physics, false))
+		{
+			ClearCarriedReference();
+			body.SetSimulationEnabled(true);
+			return false;
+		}
+		return true;
+	}
+
+	bool ReleasePickup(PhysicsWorld@ physics, bool refresh_velocity = true)
+	{
+		if (carried_pickup is null && carried_entity is null) return false;
+		PhysicsBody@ body = carried_pickup !is null
+			? carried_pickup.GetPickupBody() : null;
+		if (body !is null && body.IsValid())
+		{
+			if (refresh_velocity && physics !is null)
+			{
+				Vec3f next;
+				if (FindPickupCarryPosition(physics, carried_half_extents, next))
+				{
+					Vec3f tracked = (next - body.position)
+						* float(getTicksASecond());
+					// If the player was already still this tick, keep the
+					// previous tick's momentum instead of erasing it with a
+					// zero delta.
+					if (tracked.Length() > 0.001f)
+					{
+						float speed = tracked.Length();
+						if (speed > PLAYER_PICKUP_MAX_SPEED)
+							tracked *= PLAYER_PICKUP_MAX_SPEED / speed;
+						body.SetLinearVelocity(tracked);
+					}
+					body.SetPosition(next);
+					body.SetGrounded(false);
+					if (carried_entity !is null)
+						carried_entity.SetPosition(next);
+				}
+				else
+				{
+					// Keep the last clear pose, but do not throw from a spot
+					// that has become blocked around the player.
+					body.SetLinearVelocity(Vec3f(0.0f, 0.0f, 0.0f));
+				}
+			}
+			body.SetAngularVelocity(Vec3f(0.0f, 0.0f, 0.0f));
+			body.SetSimulationEnabled(true);
+		}
+		ClearCarriedReference();
+		return true;
+	}
+
+	void TickPickup(EntityManager@ entities, PhysicsWorld@ physics)
+	{
+		if (physics is null) return;
+		if (carried_pickup !is null || carried_entity !is null)
+		{
+			PhysicsBody@ body = carried_pickup !is null
+				? carried_pickup.GetPickupBody() : null;
+			if (carried_entity is null || carried_entity.dead)
+			{
+				// EntityManager.Remove marks the entity dead without touching
+				// its physics body. Never wake an unmanaged body as an orphan.
+				interact_pressed = false;
+				AbandonPickup(physics);
+				return;
+			}
+			if (body is null || !body.IsValid())
+			{
+				interact_pressed = false;
+				ClearCarriedReference();
+				return;
+			}
+			if (!alive.Get())
+			{
+				interact_pressed = false;
+				ReleasePickup(physics, false);
+				return;
+			}
+			if (interact_pressed)
+			{
+				interact_pressed = false;
+				ReleasePickup(physics, true);
+				return;
+			}
+			if (!MoveCarriedBody(physics, true))
+			{
+				// The player moved or aimed somewhere with no clear carry pose.
+				// Drop at the last valid pose instead of keeping an embedded body.
+				ReleasePickup(physics, true);
+			}
+			return;
+		}
+		if (!interact_pressed) return;
+		interact_pressed = false;
+		if (alive.Get() && entities !is null)
+			TryPickUp(entities, physics);
 	}
 
 	// Shared by server simulation and client prediction: identical movement,
@@ -341,5 +631,20 @@ class PlayerEntity : Entity
 		DrawCube(position + Vec3f(0.0f, PLAYER_HEAD_CENTER_HEIGHT, 0.0f),
 			Vec3f(PLAYER_HEAD_SIZE, PLAYER_HEAD_SIZE, PLAYER_HEAD_SIZE),
 			yaw, SColor(0xffffd24a));
+	}
+}
+
+// Server-side pump for player-owned pickup. The player keeps all carry state;
+// entities are discovered only by their Pickupable interface.
+void TickPlayerPickups(EntityManager@ entities)
+{
+	if (entities is null) return;
+	PhysicsWorld@ physics = GetPhysics();
+	Entity@[]@ all = entities.GetAll();
+	for (uint i = 0; i < all.size(); i++)
+	{
+		PlayerEntity@ player = cast<PlayerEntity>(all[i]);
+		if (player is null) continue;
+		player.TickPickup(entities, physics);
 	}
 }

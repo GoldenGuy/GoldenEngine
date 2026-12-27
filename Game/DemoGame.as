@@ -2,6 +2,8 @@
 // Concrete demo game. Engine.as only talks to the Game base class; this class
 // wires the demo world, local input, prediction and the debug overlay together.
 
+#include "Pickup.as"
+#include "Push.as"
 #include "Entities/PlayerEntity.as"
 #include "Entities/PropEntity.as"
 #include "Entities/SpinnerEntity.as"
@@ -18,6 +20,8 @@
 #include "DemoWorld.as"
 #include "Projectiles.as"
 #include "Combat.as"
+#include "PickupTests.as"
+#include "PushTests.as"
 #include "DemoHUD.as"
 
 const float THIRD_PERSON_CAMERA_DISTANCE = 3.4f;
@@ -98,6 +102,8 @@ class DemoGame : Game
 		SpawnTestCube(this, level);
 		SpawnRigidCubes(this, level);
 		EnsurePlayerEntities();
+		RunGamePickupTests();
+		RunGamePushTests();
 	}
 
 	void ResetPlayerInput(u16 netid)
@@ -269,8 +275,7 @@ class DemoGame : Game
 		EnsurePlayerEntities();
 		GetPhysics().Step(1.0f / float(getTicksASecond()));
 		entities.Tick();
-		TickRigidCubes(entities);
-		TickTestCubes(entities);
+		TickPlayerPickups(entities);
 		TickPlayerFiring(entities);
 		ResolveProjectileHits(entities);
 	}
@@ -574,7 +579,12 @@ class DemoGame : Game
 		if (player is null) return;
 		Entity@ entity = entities.GetPlayerEntity(player.getNetworkID());
 		if (entity !is null)
+		{
+			PlayerEntity@ departing = cast<PlayerEntity>(entity);
+			if (departing !is null)
+				departing.ReleasePickup(GetPhysics(), false);
 			entities.Remove(entity.id);
+		}
 	}
 
 	void EnsurePlayerEntities()
